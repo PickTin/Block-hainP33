@@ -8,10 +8,14 @@ namespace BlockChainP33
 {
     public class BlockChain
     {
+        private readonly decimal _miningReward = 10;
+
+        // Максимальна кількість звичайних транзакцій в одному блоці.
+        // Винагорода майнеру додається окремо.
+        private const int MaxTransactionsPerBlock = 5;
         private readonly decimal _targetBlockTime = 1;
         private readonly int _adjustEveryNBlocks = 1;
 
-        private readonly decimal _miningReward = 10;
 
         
         public List<Block> Chain { get; set; }
@@ -20,9 +24,10 @@ namespace BlockChainP33
         private readonly MiningService _miningService;
         private readonly TransactionService _transactionService = new TransactionService();
 
-        // Поле з попереднього етапу залишено як частину навчальної структури.
-        // Поточну перевірку балансу виконує TransactionService.ValidateBalance().
-        private readonly BalanceService _balanceService = new BalanceService();
+        // Старе пряме поле BalanceService більше не потрібне в BlockChain:
+        // перевірка балансу централізована в TransactionService.ValidateBalance().
+        // Поле залишено закоментованим як позначення попередньої реалізації.
+        // private readonly BalanceService _balanceService = new BalanceService();
         // Складність майнінгу
         public int _difficulty { get; private set; } = 5;
 
@@ -90,13 +95,19 @@ namespace BlockChainP33
                 string minerAddress,
                 List<Transaction> mempool)
             {
+                // Validate transactions in order. Only previously accepted pending
+                // transactions reduce the sender's available balance. This avoids
+                // subtracting the current transaction from the balance twice.
+                var acceptedTransactions = new List<Transaction>();
                 foreach (var tx in transactions)
                 {
                     var balanceCheck = _transactionService.ValidateBalance(
-                        tx, Chain, mempool);
+                        tx, Chain, acceptedTransactions);
 
                     if (!balanceCheck.isValid)
                         throw new ArgumentException(balanceCheck.errorMessage);
+
+                    acceptedTransactions.Add(tx);
                 }
 
                 var transactionCopy = new List<Transaction>(transactions);
@@ -171,6 +182,7 @@ namespace BlockChainP33
                 AdjustDifficulty();
 }
 
+        
         // Створення блоку історії подій. Цей метод спільний для трьох
         // варіантів майнінгу, щоб не дублювати формування самого блоку.
         private Block CreateEventBlock(string author, string eventData)
@@ -219,6 +231,49 @@ namespace BlockChainP33
             Chain.Add(newBlock);
             AdjustDifficulty();
         }
+
+
+        // Синхронне додавання блоку з використанням мемпулу.
+        // Транзакції видаляються лише після успішного майнінгу.
+        public void AddBlock(Mempool mempool, string author, string minerAddress)
+        {
+            var pending = mempool.SelectTransactionsFairly(MaxTransactionsPerBlock);
+
+            AddBlock(pending, author, minerAddress, new List<Transaction>());
+
+            mempool.RemoveTransactions(pending);
+        }
+
+        // Асинхронне додавання блоку з використанням мемпулу.
+        // Використовується однопотоковий майнінг.
+        public async Task AddBlockAsync(
+            Mempool mempool,
+            string author,
+            string minerAddress)
+        {
+            var pending = mempool.SelectTransactionsFairly(MaxTransactionsPerBlock);
+
+            await AddBlockAsync(
+                pending, author, minerAddress, new List<Transaction>());
+
+            mempool.RemoveTransactions(pending);
+        }
+
+        // Асинхронне додавання блоку з використанням мемпулу.
+        // Використовується багатопотоковий майнінг.
+        public async Task AddBlockParallelAsync(
+            Mempool mempool,
+            string author,
+            string minerAddress)
+        {
+            var pending = mempool.SelectTransactionsFairly(MaxTransactionsPerBlock);
+
+            await AddBlockParallelAsync(
+                pending, author, minerAddress, new List<Transaction>());
+
+            mempool.RemoveTransactions(pending);
+        }
+
 
         // Детальна перевірка потрібна для визначення першого пошкодженого блоку.
         // Наявний IsChainValid() нижче залишається як сумісний bool-метод.
@@ -338,5 +393,167 @@ namespace BlockChainP33
 
             return results;
         }
+
+        public void AuditBlockchain(params Wallet[] wallets)
+            {
+                var issues = new List<string>();
+                var transactionIds = new HashSet<string>(StringComparer.Ordinal);
+                var operationCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+
+                var walletNames = (wallets ?? Array.Empty<Wallet>())
+                    .Where(wallet => wallet != null)
+                    .ToDictionary(
+                        wallet => wallet.Address,
+                        wallet => wallet.Name,
+                        StringComparer.Ordinal);
+
+                int totalTransactions = 0;
+                decimal totalTransfers = 0;
+
+                for (int i = 0; i < Chain.Count; i++)
+                {
+                    var block = Chain[i];
+
+                    // 1. Check block hash
+                    if (block.Hash != _hashingService.ComputeBlockHash(block))
+                    {
+                        issues.Add(
+                            $"Block #{block.Index}: Hash does not match block data.");
+                    }
+
+                    // 2. Check PreviousHash and block index
+                    if (i == 0)
+                    {
+                        if (block.Index != 0 || block.PrevHash != "0")
+                        {
+                            issues.Add($"Block #{block.Index}: Invalid genesis block.");
+                        }
+                    }
+                    else
+                    {
+                        var previousBlock = Chain[i - 1];
+
+                        if (block.PrevHash != previousBlock.Hash)
+                        {
+                            issues.Add(
+                                $"Block #{block.Index}: PreviousHash does not match block #{previousBlock.Index}.");
+                        }
+
+                        if (block.Index != previousBlock.Index + 1)
+                        {
+                            issues.Add(
+                                $"Block #{block.Index}: Block index sequence is invalid.");
+                        }
+                    }
+
+                    foreach (var tx in block.Transactions)
+                    {
+                        totalTransactions++;
+
+                        // Check duplicate Transaction ID
+                        if (!transactionIds.Add(tx.Id))
+                        {
+                            issues.Add(
+                                $"Block #{block.Index}: Duplicate Transaction ID '{tx.Id}'.");
+                        }
+
+                        // Check transaction validity and signature
+                        var txValidation = _transactionService.ValidateTransaction(tx);
+
+                        if (!txValidation.isValid)
+                        {
+                            issues.Add(
+                                $"Block #{block.Index}, transaction '{tx.Id}': {txValidation.errorMessage}");
+                        }
+
+                        // Exclude Coinbase from transfer statistics
+                        if (!tx.IsCoinbase)
+                        {
+                            totalTransfers += tx.Amount;
+
+                            if (!string.IsNullOrWhiteSpace(tx.From))
+                            {
+                                operationCounts[tx.From] =
+                                    operationCounts.GetValueOrDefault(tx.From) + 1;
+                            }
+
+                            if (!string.IsNullOrWhiteSpace(tx.To))
+                            {
+                                operationCounts[tx.To] =
+                                    operationCounts.GetValueOrDefault(tx.To) + 1;
+                            }
+                        }
+                    }
+                }
+
+                string mostActiveAddress = operationCounts.Count == 0
+                    ? "N/A"
+                    : operationCounts
+                        .OrderByDescending(pair => pair.Value)
+                        .ThenBy(pair => pair.Key)
+                        .First().Key;
+
+                int mostActiveOperations = operationCounts.Count == 0
+                    ? 0
+                    : operationCounts[mostActiveAddress];
+
+                string mostActiveUser = mostActiveAddress == "N/A"
+                    ? "N/A"
+                    : walletNames.TryGetValue(mostActiveAddress, out var walletName)
+                        ? $"{walletName} ({mostActiveAddress})"
+                        : mostActiveAddress;
+
+                Console.WriteLine("\n========== BLOCKCHAIN AUDIT REPORT ==========");
+                Console.WriteLine($"Total blocks: {Chain.Count}");
+                Console.WriteLine($"Total transactions: {totalTransactions}");
+                Console.WriteLine(
+                    $"Total transfer amount (excluding Coinbase rewards): {totalTransfers}");
+
+                Console.WriteLine(
+                    $"User with most operations: {mostActiveUser} ({mostActiveOperations} operations)");
+
+                Console.WriteLine(
+                    $"Blockchain audit result: {(issues.Count == 0 ? "VALID" : "INVALID")}");
+
+                if (issues.Count == 0)
+                {
+                    Console.WriteLine("No integrity issues found.");
+                }
+                else
+                {
+                    Console.WriteLine("Audit issues:");
+
+                    foreach (var issue in issues)
+                    {
+                        Console.WriteLine($"- {issue}");
+                    }
+                }
+
+                Console.WriteLine("=============================================\n");
+            }
+
+
+        // Тестовий метод для демонстрації зміни суми транзакції та перевірки цілісності блокчейну.
+
+        public (bool Success, int? BlockIndex, decimal OldAmount, decimal NewAmount)
+            TamperTransactionAmountForAudit(string transactionId)
+        {
+            foreach (var block in Chain)
+            {
+                var transaction = block.Transactions.FirstOrDefault(
+                    tx => !tx.IsCoinbase && tx.Id == transactionId);
+
+                if (transaction == null)
+                    continue;
+
+                decimal oldAmount = transaction.Amount;
+                transaction.Amount += 1;
+
+                return (true, block.Index, oldAmount, transaction.Amount);
+            }
+
+            return (false, null, 0, 0);
+        }
+
     }
 }

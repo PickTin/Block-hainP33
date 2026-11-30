@@ -194,6 +194,7 @@
 
 // using System;
 // using System.Collections.Generic;
+using System.Linq;
 // using System.Threading.Tasks;
 
 // namespace BlockChainP33
@@ -225,7 +226,7 @@
 //                 Console.WriteLine("1. Mine Block");
 //                 Console.WriteLine("2. Add Transaction");
 //                 Console.WriteLine("3. Display Chain");
-//                 Console.WriteLine("4. Display Transactions");
+//                 Console.WriteLine("4. Display Mempool Transactions");
 //                 Console.WriteLine("5. Validate Chain");
 //                 Console.WriteLine("6. Add 20 Blocks");
 //                 Console.WriteLine("7. Compare Mining");
@@ -277,7 +278,7 @@
 //                         break;
 
 //                     case "4":
-//                         displayService.DisplayTransactions(tempListTransaction);
+//                         displayService.DisplayTransactions(mempool.Pending.ToList());
 //                         break;
 
 //                     case "5":
@@ -421,6 +422,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace BlockChainP33
@@ -432,8 +434,8 @@ namespace BlockChainP33
             var displayService = new DisplayService();
             var blockChainService4 = new BlockChain();
 
-            var tempListTransaction = new List<Transaction>();
             var transactionService = new TransactionService();
+            var mempool = new Mempool(transactionService);
             var walletService = new WalletService();
             var balanceService = new BalanceService();
 
@@ -453,7 +455,7 @@ namespace BlockChainP33
                 Console.WriteLine("1. Mine Block");
                 Console.WriteLine("2. Add Transaction");
                 Console.WriteLine("3. Display Chain");
-                Console.WriteLine("4. Display Transactions");
+                Console.WriteLine("4. Display Mempool Transactions");
                 Console.WriteLine("5. Validate Chain");
                 Console.WriteLine("6. Add 20 Blocks");
                 Console.WriteLine("7. Display Wallet Balances");
@@ -464,6 +466,9 @@ namespace BlockChainP33
                 Console.WriteLine("12. Search Events by Text");
                 Console.WriteLine("13. Modify Second Block (Security Test)");
                 Console.WriteLine("14. Exit");
+                Console.WriteLine("15. Run Blockchain Audit");
+                Console.WriteLine("16. TEMPORARY: Run Audit Tampering Test");
+
 
                 var enter = Console.ReadLine();
 
@@ -473,14 +478,12 @@ namespace BlockChainP33
                         try
                         {
                             blockChainService4.AddBlock(
-                                new List<Transaction>(tempListTransaction),
+                                mempool,
                                 "Bob",
-                                bobwallet.Address,
-                                tempListTransaction
+                                bobwallet.Address
                             );
 
-                            tempListTransaction.Clear();
-                            Console.WriteLine("Block mined successfully.");
+                            Console.WriteLine("Block mined successfully. Included transactions were removed from the mempool.");
                         }
                         catch (ArgumentException ex)
                         {
@@ -492,15 +495,20 @@ namespace BlockChainP33
                         try
                         {
                             var transaction = transactionService.CreateTransaction(
-                                alicewallet.Address,
                                 bobwallet.Address,
+                                charliewallet.Address,
                                 10,
-                                alicewallet
+                                bobwallet
                             );
 
-                            tempListTransaction.Add(transaction);
+                            var addResult = mempool.AddTransaction(transaction, blockChainService4.Chain);
+                            if (!addResult.isValid)
+                            {
+                                Console.WriteLine($"Transaction was rejected: {addResult.errorMessage}");
+                                break;
+                            }
 
-                            Console.WriteLine("Transaction added successfully.");
+                            Console.WriteLine($"Transaction added to mempool. Pending transactions: {mempool.Count}");
                         }
                         catch (ArgumentException ex)
                         {
@@ -513,7 +521,7 @@ namespace BlockChainP33
                         break;
 
                     case "4":
-                        displayService.DisplayTransactions(tempListTransaction);
+                        displayService.DisplayTransactions(mempool.Pending.ToList());
                         break;
 
                     case "5":
@@ -534,14 +542,9 @@ namespace BlockChainP33
                         {
                             for (int i = 0; i < 20; i++)
                             {
-                                blockChainService4.AddBlock(
-                                    new List<Transaction>(tempListTransaction),
-                                    "Bob",
-                                    bobwallet.Address,
-                                    tempListTransaction
-                                );
-
-                                tempListTransaction.Clear();
+                                // Pending transactions are included when available.
+                                // An empty mempool still allows mining a reward-only block.
+                                blockChainService4.AddBlock(mempool, "Bob", bobwallet.Address);
                             }
 
                             Console.WriteLine("20 blocks mined successfully.");
@@ -659,10 +662,98 @@ namespace BlockChainP33
 
                     case "14":
                         return;
-
-                    default:
-                        Console.WriteLine("Invalid option.");
+                    
+                    
+                    case "15":
+                        blockChainService4.AuditBlockchain(
+                            alicewallet,
+                            bobwallet,
+                            charliewallet
+                        );
                         break;
+
+                    // тестовий варіант для демонстрації аудиту після зміни транзакції в блоці
+                    case "16":
+                        try
+                        {
+                            if (mempool.Count > 0)
+                            {
+                                Console.WriteLine(
+                                    "Please mine pending transactions before running this test.");
+                                break;
+                            }
+
+                            if (balanceService.GetBalance(
+                                    bobwallet.Address,
+                                    blockChainService4.Chain) < 1)
+                            {
+                                blockChainService4.AddBlock(
+                                    mempool,
+                                    "Bob",
+                                    bobwallet.Address
+                                );
+
+                                Console.WriteLine("Coinbase reward created for Bob.");
+                            }
+
+                            var testTransaction = transactionService.CreateTransaction(
+                                bobwallet.Address,
+                                charliewallet.Address,
+                                1,
+                                bobwallet
+                            );
+
+                            var addResult = mempool.AddTransaction(
+                                testTransaction,
+                                blockChainService4.Chain
+                            );
+
+                            if (!addResult.isValid)
+                            {
+                                Console.WriteLine(
+                                    $"Transaction error: {addResult.errorMessage}");
+                                break;
+                            }
+
+                            blockChainService4.AddBlock(
+                                mempool,
+                                "Bob",
+                                bobwallet.Address
+                            );
+
+                            Console.WriteLine(
+                                $"Transaction added to block. ID: {testTransaction.Id}");
+
+                            var result =
+                                blockChainService4.TamperTransactionAmountForAudit(
+                                    testTransaction.Id
+                                );
+
+                            if (!result.Success)
+                            {
+                                Console.WriteLine("Test transaction was not found.");
+                                break;
+                            }
+
+                            Console.WriteLine(
+                                $"Amount changed in block #{result.BlockIndex}: " +
+                                $"{result.OldAmount} -> {result.NewAmount}");
+
+                            Console.WriteLine("\nRunning Blockchain Audit...");
+
+                            blockChainService4.AuditBlockchain(
+                                alicewallet,
+                                bobwallet,
+                                charliewallet
+                            );
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"Audit test error: {ex.Message}");
+                        }
+
+                        break;
+
                 }
             }
         }

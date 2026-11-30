@@ -30,11 +30,16 @@ namespace BlockChainP33
 
             return balance;
         }
+        /*
+        // Попередня версія перевіряла лише підтверджений баланс у блокчейні.
+        // Вона замінена перевантаженням нижче, яке також враховує транзакції
+        // з Mempool і не дозволяє повторно витратити ті самі кошти.
         public bool HasSufficientBalance(string address, decimal amount, List<Block> chain)
         {
             decimal balance = GetBalance(address, chain);
             return balance >= amount;
         }
+        */
                 // Перевірка достатності балансу з урахуванням очікуваних транзакцій
         public bool HasSufficientBalance(
             string address,
