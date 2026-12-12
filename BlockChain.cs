@@ -838,5 +838,24 @@ namespace BlockChainP33
 
             return (false, null, 0, 0);
         }
+        public decimal GetTotalCoinsCreated()
+        {
+            decimal totalCoins = 0;
+
+            foreach (var block in Chain)
+            {
+                foreach (var transaction in block.Transactions)
+                {
+                    if (transaction.IsCoinbase)
+                    {
+                        totalCoins += transaction.Amount - block.Transactions
+                            .Where(tx => !tx.IsCoinbase)
+                            .Sum(tx => tx.Fee);
+                    }
+                }
+            }
+
+            return totalCoins;
+        }
     }
 }

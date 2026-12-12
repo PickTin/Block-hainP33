@@ -17,8 +17,7 @@ namespace BlockChainP33
                 return;
             }
 
-            Console.Write("Enter peer IP address: ");
-            string peerIp = Console.ReadLine() ?? "127.0.0.1";
+            string peerIp =  "127.0.0.1";
 
             Console.Write("Enter peer port: ");
             if (!int.TryParse(Console.ReadLine(), out int otherPort))
@@ -77,6 +76,7 @@ namespace BlockChainP33
                 Console.WriteLine("18. Economy Audit");
                 Console.WriteLine("19. Create Custom Transaction");
                 Console.WriteLine("20. Check Current Mining Reward");
+                Console.WriteLine("21. Mining Statistics");
 
                 var enter = Console.ReadLine();
 
@@ -193,21 +193,25 @@ namespace BlockChainP33
                                     blockChainService4.Chain.Count - 1
                                 ];
 
-                                await p2pService.SendBlockAsync(
-                                    minedBlock,
-                                    peerIp,
-                                    otherPort
-                                );
+                                Console.WriteLine($"Block #{minedBlock.Index} mined.");
+
+                                try
+                                {
+                                    await p2pService.SendBroadcastAsync("Block", minedBlock);
+                                }
+                                catch (Exception ex)
+                                {
+                                    Console.WriteLine($"P2P sending failed: {ex.Message}");
+                                }
                             }
 
-                            Console.WriteLine("20 blocks mined and sent to peer.");
+                            Console.WriteLine("20 blocks mined.");
                         }
                         catch (Exception ex)
                         {
-                            Console.WriteLine($"Mining or P2P error: {ex.Message}");
+                            Console.WriteLine($"Mining error: {ex.Message}");
                         }
                         break;
-
                     case "7":
                         Console.WriteLine("\n========== WALLET BALANCES ==========");
                         Console.WriteLine($"Bob: {balanceService.GetBalance(bobwallet.Address, blockChainService4.Chain)}");
@@ -598,7 +602,16 @@ namespace BlockChainP33
                         Console.WriteLine($"Mined blocks: {blockChainService4.Chain.Count - 1}");
                         Console.WriteLine($"Current mining reward: {blockChainService4.GetCurrentReward()} coins");
                         break;
+                    case "21":
+                        decimal totalCoins = blockChainService4.GetTotalCoinsCreated();
+
+                        Console.WriteLine("\n===== Mining Statistics =====");
+                        Console.WriteLine($"Total coins created: {totalCoins}");
+                        Console.WriteLine("=============================");
+
+                        break;
                 }
+
             }
         }
 
