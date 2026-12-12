@@ -6,42 +6,68 @@ namespace BlockChainP33
 {
     public class WalletService
     {
-        // Створення нового гаманця
+        // Creates a new wallet
         public Wallet CreateWallet(string name)
         {
             using var ecdsa = ECDsa.Create();
 
-            // Генерація приватного та публічного ключів
+            // Generate private and public keys
             byte[] privateKey = ecdsa.ExportECPrivateKey();
             byte[] publicKey = ecdsa.ExportSubjectPublicKeyInfo();
 
-            // Створення адреси на основі публічного ключа
+            // Generate wallet address from the public key
             string address = GetAddress(publicKey);
 
             return new Wallet(name, address, publicKey, privateKey);
         }
 
-        // Генерація адреси гаманця
+        // Generates a wallet address
         public string GetAddress(byte[] publicKey)
         {
+            if (publicKey == null || publicKey.Length == 0)
+                throw new ArgumentException("Public key is required.");
+
             using var sha256 = SHA256.Create();
 
             byte[] hash = sha256.ComputeHash(publicKey);
 
-            return Convert.ToHexString(hash).ToLowerInvariant()[..10];
+            return Convert.ToHexString(hash).ToLowerInvariant()[..40];
         }
 
-        // Перевірка цифрового підпису
+        // Checks wallet address format
+        public static bool IsValidAddress(string address)
+        {
+            if (string.IsNullOrEmpty(address) || address.Length != 40)
+                return false;
+
+            foreach (char c in address)
+            {
+                if (!Uri.IsHexDigit(c))
+                    return false;
+            }
+
+            return true;
+        }
+
+        // Verifies a digital signature
         public bool VerifySignature(byte[] data, string signature, byte[] publicKey)
         {
+            if (data == null ||
+                string.IsNullOrWhiteSpace(signature) ||
+                publicKey == null ||
+                publicKey.Length == 0)
+            {
+                return false;
+            }
+
             try
             {
                 using var ecdsa = ECDsa.Create();
 
-                // Завантаження публічного ключа
+                // Import the public key
                 ecdsa.ImportSubjectPublicKeyInfo(publicKey, out _);
 
-                // Перетворення підпису з Base64 у масив байтів
+                // Convert Base64 signature to bytes
                 byte[] signatureBytes = Convert.FromBase64String(signature);
 
                 return ecdsa.VerifyData(

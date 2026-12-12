@@ -9,33 +9,43 @@ namespace BlockChainP33
         private readonly WalletService _walletService = new WalletService();
         private readonly BalanceService _balanceService = new BalanceService();
 
-        // Створення та підпис транзакції
+        // Старий варіант без комісії залишено для сумісності.
         public Transaction CreateTransaction(
             string from,
             string to,
             decimal amount,
             Wallet wallet)
         {
-            var transaction = new Transaction(
+            return CreateTransaction(from, to, amount, 0, wallet);
+        }
+
+        // Створення та підпис транзакції з комісією.
+        public Transaction CreateTransaction(
+            string from,
+            string to,
+            decimal amount,
+            decimal fee,
+            Wallet wallet)
+        {
+            var tx = new Transaction(
                 from,
                 to,
                 amount,
-                wallet.PublicKey
-            );
+                wallet.PublicKey,
+                fee);
 
-            byte[] signatureBytes = wallet.Sign(transaction.GetDataToSign());
+            tx.Signature = Convert.ToBase64String(
+                wallet.Sign(tx.GetDataToSign()));
 
-            transaction.Signature = Convert.ToBase64String(signatureBytes);
-
-            var validationResult = ValidateTransaction(transaction);
+            var validationResult = ValidateTransaction(tx);
 
             if (!validationResult.isValid)
                 throw new ArgumentException(validationResult.errorMessage);
 
-            return transaction;
+            return tx;
         }
 
-        // Перевірка транзакції та цифрового підпису
+        // Перевірка транзакції та цифрового підпису.
         public (bool isValid, string errorMessage) ValidateTransaction(
             Transaction transaction)
         {
@@ -62,13 +72,27 @@ namespace BlockChainP33
             if (transaction.Amount <= 0)
                 return (false, "Transaction amount must be greater than zero.");
 
+            if (transaction.Fee < 0)
+                return (false, "Transaction fee cannot be negative.");
+
+            // Перевірка переповнення decimal.
+            if (transaction.Amount > decimal.MaxValue - transaction.Fee)
+                return (false, "Transaction amount and fee exceed maximum allowed value.");
+
             if (transaction.PublicKey == null || transaction.PublicKey.Length == 0)
                 return (false, "Public key is required.");
 
             if (string.IsNullOrWhiteSpace(transaction.Signature))
                 return (false, "Signature is required.");
 
-            string expectedAddress = _walletService.GetAddress(transaction.PublicKey);
+            if (!WalletService.IsValidAddress(transaction.From))
+                return (false, "Invalid sender address.");
+
+            if (!WalletService.IsValidAddress(transaction.To))
+                return (false, "Invalid recipient address.");
+
+            string expectedAddress =
+                _walletService.GetAddress(transaction.PublicKey);
 
             if (transaction.From != expectedAddress)
                 return (false, "Sender address does not match public key.");
@@ -76,8 +100,7 @@ namespace BlockChainP33
             bool signatureIsValid = _walletService.VerifySignature(
                 transaction.GetDataToSign(),
                 transaction.Signature,
-                transaction.PublicKey
-            );
+                transaction.PublicKey);
 
             if (!signatureIsValid)
                 return (false, "Invalid signature.");
@@ -85,12 +108,15 @@ namespace BlockChainP33
             return (true, string.Empty);
         }
 
-        // Перевірка балансу транзакції
+        // Перевірка балансу з урахуванням комісії та Mempool.
         public (bool isValid, string errorMessage) ValidateBalance(
             Transaction transaction,
             List<Block> chain,
             List<Transaction> mempool)
         {
+            if (transaction == null)
+                return (false, "Transaction cannot be null.");
+
             if (transaction.IsCoinbase)
                 return (true, string.Empty);
 
@@ -99,13 +125,15 @@ namespace BlockChainP33
             if (!validationResult.isValid)
                 return validationResult;
 
+            decimal totalAmount = transaction.Amount + transaction.Fee;
+
             if (!_balanceService.HasSufficientBalance(
                 transaction.From,
-                transaction.Amount,
+                totalAmount,
                 chain,
                 mempool))
             {
-                return (false, "Insufficient balance for the transaction.");
+                return (false, "Insufficient balance for the transaction and fee.");
             }
 
             return (true, string.Empty);

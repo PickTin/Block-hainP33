@@ -6,28 +6,44 @@ namespace BlockChainP33
 {
     public class Wallet
     {
+        private readonly byte[] _publicKey;
+        private readonly byte[] _privateKey;
+
         public string Name { get; set; }
 
         public string Address { get; set; }
 
-        public byte[] PublicKey { get; set; }
-
-        private byte[] PrivateKey { get; }
+        public byte[] PublicKey => (byte[])_publicKey.Clone();
 
         public Wallet(string name, string address, byte[] publicKey, byte[] privateKey)
         {
+            if (string.IsNullOrWhiteSpace(name))
+                throw new ArgumentException("Wallet name is required.");
+
+            if (string.IsNullOrWhiteSpace(address))
+                throw new ArgumentException("Wallet address is required.");
+
+            if (publicKey == null || publicKey.Length == 0)
+                throw new ArgumentException("Public key is required.");
+
+            if (privateKey == null || privateKey.Length == 0)
+                throw new ArgumentException("Private key is required.");
+
             Name = name;
             Address = address;
-            PublicKey = publicKey;
-            PrivateKey = privateKey;
+            _publicKey = (byte[])publicKey.Clone();
+            _privateKey = (byte[])privateKey.Clone();
         }
 
-        // Підпис даних за допомогою приватного ключа
+        // Signs data using the private key
         public byte[] Sign(byte[] data)
         {
+            if (data == null)
+                throw new ArgumentNullException(nameof(data));
+
             using var ecdsa = ECDsa.Create();
 
-            ecdsa.ImportECPrivateKey(PrivateKey, out _);
+            ecdsa.ImportECPrivateKey(_privateKey, out _);
 
             return ecdsa.SignData(data, HashAlgorithmName.SHA256);
         }

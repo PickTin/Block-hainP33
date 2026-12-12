@@ -1,5 +1,6 @@
 
 using System;
+using System.Globalization;
 using System.Text;
 
 namespace BlockChainP33
@@ -12,54 +13,99 @@ namespace BlockChainP33
         public decimal Amount { get; set; }
         public DateTime Timestamp { get; set; }
 
-        // Публічний ключ відправника
+        // Public key of the sender
         public byte[] PublicKey { get; set; }
 
-        // Цифровий підпис транзакції
+        // Digital signature of the transaction
         public string Signature { get; set; }
 
         public bool IsCoinbase { get; set; }
 
+        // Transaction fee
+        public decimal Fee { get; set; }
+
+        // Legacy constructor without a fee
         public Transaction(string from, string to, decimal amount, byte[] publicKey)
+            : this(from, to, amount, publicKey, 0)
+        {
+        }
+
+        // Creates a regular transaction with a fee
+        public Transaction(
+            string from,
+            string to,
+            decimal amount,
+            byte[] publicKey,
+            decimal fee)
         {
             Id = Guid.NewGuid().ToString();
             From = from;
             To = to;
             Amount = amount;
             PublicKey = publicKey;
-            Timestamp = DateTime.Now;
+            Timestamp = DateTime.UtcNow;
             Signature = "";
+            IsCoinbase = false;
+            Fee = fee;
         }
 
-        // Створення винагороди майнеру
-        public static Transaction CreateCoinbaseTransaction(string minerAddress, decimal reward)
+        // Creates a mining reward transaction
+        public static Transaction CreateCoinbaseTransaction(
+            string minerAddress,
+            decimal reward)
         {
-            var tx = new Transaction("COINBASE", minerAddress, reward, Array.Empty<byte>());
+            var tx = new Transaction(
+                "COINBASE",
+                minerAddress,
+                reward,
+                Array.Empty<byte>());
+
             tx.IsCoinbase = true;
             return tx;
         }
 
-        // Отримання даних транзакції для підпису
+        // Returns transaction data used for digital signing
         public byte[] GetDataToSign()
         {
-            string dataToSign = $"{From}|{To}|{Amount}|{Timestamp}";
-            return Encoding.UTF8.GetBytes(dataToSign);
+            var data = new StringBuilder();
+
+            AppendField(data, Id);
+            AppendField(data, From);
+            AppendField(data, To);
+            AppendField(data, Amount.ToString(CultureInfo.InvariantCulture));
+            AppendField(data, Timestamp.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+            AppendField(data, Fee.ToString(CultureInfo.InvariantCulture));
+            AppendField(data, IsCoinbase.ToString());
+
+            return Encoding.UTF8.GetBytes(data.ToString());
         }
 
-        // Отримання повних даних транзакції для хешування блоку
+        // Adds a field with its length to avoid ambiguous concatenation
+        private void AppendField(StringBuilder builder, string value)
+        {
+            value = value ?? "";
+
+            builder.Append(value.Length);
+            builder.Append(':');
+            builder.Append(value);
+        }
+
+        // Returns all transaction data used for block hashing
         public string ToRawString()
         {
             string publicKey = PublicKey == null
                 ? string.Empty
                 : Convert.ToBase64String(PublicKey);
 
-            return $"{Id}|{From}|{To}|{Amount}|{Timestamp}|{publicKey}|{Signature}|{IsCoinbase}";
+            return $"{Id}|{From}|{To}|{Amount.ToString(CultureInfo.InvariantCulture)}|" +
+                   $"{Timestamp.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)}|" +
+                   $"{publicKey}|{Signature}|{IsCoinbase}|{Fee.ToString(CultureInfo.InvariantCulture)}";
         }
 
         public override string ToString()
         {
             return $"Transaction ID: {Id}, From: {From}, To: {To}, " +
-                   $"Amount: {Amount}, Timestamp: {Timestamp}, " +
+                   $"Amount: {Amount}, Fee: {Fee}, Timestamp: {Timestamp}, " +
                    $"Signature: {Signature}";
         }
     }

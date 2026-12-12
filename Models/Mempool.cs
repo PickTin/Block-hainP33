@@ -85,26 +85,31 @@ namespace BlockChainP33
         }
 
         // Справедливий вибір транзакцій для наступного блоку.
+        
+        // Справедливий вибір транзакцій для наступного блоку
+        // з урахуванням розміру комісії.
         public List<Transaction> SelectTransactionsFairly(int max)
         {
             var selectedTransactions = new List<Transaction>();
 
-            // Зберігаємо відправників, від яких уже вибрали транзакцію.
             var selectedSenders = new HashSet<string>();
-
-            // Зберігаємо ID вибраних транзакцій, щоб не додавати їх повторно.
             var selectedIds = new HashSet<string>();
 
             if (max <= 0)
                 return selectedTransactions;
 
-            // Перший прохід: вибираємо по одній транзакції від кожного відправника.
-            foreach (var transaction in _transactions)
+            // Сортуємо транзакції за комісією від більшої до меншої.
+            var sortedTransactions = _transactions
+                .OrderByDescending(transaction => transaction.Fee)
+                .ToList();
+
+            // Перший прохід: вибираємо по одній транзакції
+            // від кожного відправника з пріоритетом більшої комісії.
+            foreach (var transaction in sortedTransactions)
             {
                 if (selectedTransactions.Count >= max)
                     break;
 
-                // Якщо від цього відправника вже є транзакція, пропускаємо її.
                 if (selectedSenders.Contains(transaction.From))
                     continue;
 
@@ -113,14 +118,13 @@ namespace BlockChainP33
                 selectedIds.Add(transaction.Id);
             }
 
-            // Другий прохід: заповнюємо вільні місця іншими транзакціями.
-            // Початкова черговість транзакцій кожного відправника зберігається.
-            foreach (var transaction in _transactions)
+            // Другий прохід: заповнюємо вільні місця
+            // рештою транзакцій за розміром комісії.
+            foreach (var transaction in sortedTransactions)
             {
                 if (selectedTransactions.Count >= max)
                     break;
 
-                // Пропускаємо транзакції, які вже були вибрані.
                 if (selectedIds.Contains(transaction.Id))
                     continue;
 
@@ -130,6 +134,7 @@ namespace BlockChainP33
 
             return selectedTransactions;
         }
+
 
         // Старий метод залишено для сумісності з попереднім кодом.
         // Для майнінгу тепер використовується SelectTransactionsFairly().

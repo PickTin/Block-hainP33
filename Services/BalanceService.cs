@@ -1,46 +1,38 @@
-using BlockChainP33;
+
 using System;
 using System.Collections.Generic;
-using System.Text;
 
 namespace BlockChainP33
 {
     public class BalanceService
     {
-
-        // Обчислення балансу для конкретної адреси
+        // Обчислення балансу для конкретної адреси.
         public decimal GetBalance(string address, List<Block> chain)
         {
+            if (string.IsNullOrWhiteSpace(address) || chain == null)
+                return 0;
+
             decimal balance = 0;
 
-                foreach (var block in chain)
+            foreach (var block in chain)
+            {
+                foreach (var transaction in block.Transactions)
                 {
-                    foreach (var transaction in block.Transactions)
+                    if (transaction.To == address)
                     {
-                        if (transaction.To == address)
-                        {
-                            balance += transaction.Amount;
-                        }
-                        else if (transaction.From == address)
-                        {
-                            balance -= transaction.Amount;
-                        }
-                    }  
+                        balance += transaction.Amount;
+                    }
+                    else if (transaction.From == address && !transaction.IsCoinbase)
+                    {
+                        balance -= transaction.Amount + transaction.Fee;
+                    }
                 }
+            }
 
             return balance;
         }
-        /*
-        // Попередня версія перевіряла лише підтверджений баланс у блокчейні.
-        // Вона замінена перевантаженням нижче, яке також враховує транзакції
-        // з Mempool і не дозволяє повторно витратити ті самі кошти.
-        public bool HasSufficientBalance(string address, decimal amount, List<Block> chain)
-        {
-            decimal balance = GetBalance(address, chain);
-            return balance >= amount;
-        }
-        */
-                // Перевірка достатності балансу з урахуванням очікуваних транзакцій
+
+        // Перевірка достатності балансу з урахуванням очікуваних транзакцій.
         public bool HasSufficientBalance(
             string address,
             decimal amount,
@@ -49,15 +41,18 @@ namespace BlockChainP33
         {
             var balance = GetBalance(address, chain);
 
-            foreach (var transaction in mempool)
+            if (mempool != null)
             {
-                if (transaction.From == address && !transaction.IsCoinbase)
+                foreach (var transaction in mempool)
                 {
-                    balance -= transaction.Amount;
+                    if (transaction.From == address && !transaction.IsCoinbase)
+                    {
+                        balance -= transaction.Amount + transaction.Fee;
+                    }
                 }
             }
 
             return balance >= amount;
-}
+        }
     }
 }

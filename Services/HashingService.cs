@@ -1,5 +1,7 @@
 
-using System.Linq;
+using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -10,25 +12,48 @@ namespace BlockChainP33
     {
         public string ComputeBlockHash(Block block)
         {
-            // Формуємо рядок транзакцій разом із публічними ключами та підписами.
-            // Роздільник запобігає неоднозначному склеюванню сусідніх значень.
-            var stringTransactionRaw = string.Join(
-                "||",
-                block.Transactions.Select(t => t.ToRawString())
-            );
+            var blockData = new StringBuilder();
 
-            // Data входить до хешу, щоб будь-яка зміна події в блоці
-            // автоматично порушувала перевірку цілісності блокчейну.
-            var blockData =
-                $"{block.Index}|{block.Data}|{block.PrevHash}|{block.TimeStamp:O}|" +
-                $"{stringTransactionRaw}|{block.Author}|{block.Nonce}|{block.Difficulty}";
+            // Основні дані блоку
+            AppendField(blockData, block.Index.ToString(CultureInfo.InvariantCulture));
+            AppendField(blockData, block.Data);
+            AppendField(blockData, block.PrevHash);
+            AppendField(blockData, block.TimeStamp.ToString("O", CultureInfo.InvariantCulture));
 
-            return ComputeHash(blockData);
+            // Транзакції блоку
+            var transactions = block.Transactions ?? new List<Transaction>();
+
+            AppendField(blockData, transactions.Count.ToString(CultureInfo.InvariantCulture));
+
+            foreach (var transaction in transactions)
+            {
+                AppendField(blockData, transaction.ToRawString());
+            }
+
+            // Merkle Root та дані майнера
+            AppendField(blockData, block.MerkleRoot);
+            AppendField(blockData, block.Author);
+
+            // Параметри майнінгу
+            AppendField(blockData, block.Nonce.ToString(CultureInfo.InvariantCulture));
+            AppendField(blockData, block.Difficulty.ToString(CultureInfo.InvariantCulture));
+
+            return ComputeHash(blockData.ToString());
         }
 
-        private string ComputeHash(string data)
+        // Додає поле з його довжиною, щоб уникнути неоднозначного з'єднання даних
+        private void AppendField(StringBuilder builder, string value)
         {
-            // Використовуємо SHA256 для обчислення хешу
+            value = value ?? "";
+
+            builder.Append(value.Length);
+            builder.Append(':');
+            builder.Append(value);
+        }
+
+        // Обчислення SHA256-хешу
+        public string ComputeHash(string data)
+        {
             using (var sha256 = SHA256.Create())
             {
                 var bytes = Encoding.UTF8.GetBytes(data);
@@ -46,4 +71,3 @@ namespace BlockChainP33
         }
     }
 }
-

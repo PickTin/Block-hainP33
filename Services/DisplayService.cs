@@ -29,6 +29,7 @@ namespace BlockChainP33
             Console.WriteLine($"Hash: {block.Hash}");
             Console.WriteLine($"Author: {block.Author}");
             Console.WriteLine("Transaction:");
+            Console.WriteLine($"Merkle Root: {block.MerkleRoot}");
 
             if (block.Transactions == null || block.Transactions.Count == 0)
             {
@@ -43,6 +44,7 @@ namespace BlockChainP33
                         $"From: {transaction.From}, " +
                         $"To: {transaction.To}, " +
                         $"Amount: {transaction.Amount}, " +
+                        $"Fee: {transaction.Fee}, " +
                         $"Timestamp: {transaction.Timestamp}"
                     );
                 }
@@ -71,6 +73,7 @@ namespace BlockChainP33
                 Console.WriteLine($"From: {transaction.From}");
                 Console.WriteLine($"To: {transaction.To}");
                 Console.WriteLine($"Amount: {transaction.Amount}");
+                Console.WriteLine($"Fee: {transaction.Fee}");
                 Console.WriteLine($"Timestamp: {transaction.Timestamp}");
                 Console.WriteLine(new string('-', 48));
             }

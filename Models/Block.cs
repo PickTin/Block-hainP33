@@ -25,6 +25,9 @@ namespace BlockChainP33
 
         public decimal MiningDuration { get; set; } = 0;
 
+        // Корінь дерева Меркла для перевірки цілісності транзакцій
+        public string MerkleRoot { get; set; } = "";
+
         // Складність, з якою був видобутий блок
         public int Difficulty { get; set; }
     }
