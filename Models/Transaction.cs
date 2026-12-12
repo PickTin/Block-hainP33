@@ -1,7 +1,7 @@
-
 using System;
 using System.Globalization;
 using System.Text;
+using System.Text.Json.Serialization;
 
 namespace BlockChainP33
 {
@@ -30,7 +30,9 @@ namespace BlockChainP33
         {
         }
 
-        // Creates a regular transaction with a fee
+        // Creates a regular transaction with a fee.
+        // JsonConstructor allows System.Text.Json to restore transactions from P2P messages.
+        [JsonConstructor]
         public Transaction(
             string from,
             string to,

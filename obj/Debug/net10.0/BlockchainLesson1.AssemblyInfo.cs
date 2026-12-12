@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("BlockchainLesson1")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+52dd1d6823f156f1fef4e58fdb6cb5250f7632ac")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+4e7acc9b133384f682a3ac07fe80b73794724eda")]
 [assembly: System.Reflection.AssemblyProductAttribute("BlockchainLesson1")]
 [assembly: System.Reflection.AssemblyTitleAttribute("BlockchainLesson1")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

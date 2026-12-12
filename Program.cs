@@ -3,13 +3,30 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-
+using BlockChainP33.Services;
 namespace BlockChainP33
 {
     class Program
     {
         static async Task Main(string[] args)
         {
+            Console.Write("Enter your node port: ");
+            if (!int.TryParse(Console.ReadLine(), out int port))
+            {
+                Console.WriteLine("Invalid port.");
+                return;
+            }
+
+            Console.Write("Enter peer IP address: ");
+            string peerIp = Console.ReadLine() ?? "127.0.0.1";
+
+            Console.Write("Enter peer port: ");
+            if (!int.TryParse(Console.ReadLine(), out int otherPort))
+            {
+                Console.WriteLine("Invalid peer port.");
+                return;
+            }
+
             var displayService = new DisplayService();
             var blockChainService4 = new BlockChain();
 
@@ -18,7 +35,16 @@ namespace BlockChainP33
             var walletService = new WalletService();
             var balanceService = new BalanceService();
 
-            // Створення гаманців
+            var p2pService = new P2pService(blockChainService4, port);
+
+            p2pService.AddPeer(peerIp, otherPort);
+
+            p2pService.StartListening();
+
+            Console.WriteLine($"P2P node started on port {port}.");
+            Console.WriteLine($"Peer: {peerIp}:{otherPort}");
+
+            // Create wallets.
             var bobwallet = walletService.CreateWallet("Bob");
             var alicewallet = walletService.CreateWallet("Alice");
             var charliewallet = walletService.CreateWallet("Charlie");
@@ -50,6 +76,7 @@ namespace BlockChainP33
                 Console.WriteLine("17. Test Forged Transaction");
                 Console.WriteLine("18. Economy Audit");
                 Console.WriteLine("19. Create Custom Transaction");
+                Console.WriteLine("20. Check Current Mining Reward");
 
                 var enter = Console.ReadLine();
 
@@ -82,15 +109,21 @@ namespace BlockChainP33
                                 miner.Address
                             );
 
+                            var newBlock = blockChainService4.Chain[
+                                blockChainService4.Chain.Count - 1
+                            ];
+
+                            await p2pService.SendBroadcastAsync("Block", newBlock);
+
                             Console.WriteLine(
-                                $"Block mined successfully by {miner.Name}. Included transactions were removed from the mempool.");
+                                $"Block #{newBlock.Index} mined by {miner.Name} and sent to peer."
+                            );
                         }
-                        catch (ArgumentException ex)
+                        catch (Exception ex)
                         {
-                            Console.WriteLine(ex.Message);
+                            Console.WriteLine($"Mining or P2P error: {ex.Message}");
                         }
                         break;
-
                     case "2":
                         try
                         {
@@ -155,13 +188,23 @@ namespace BlockChainP33
                                     "Bob",
                                     bobwallet.Address
                                 );
+
+                                var minedBlock = blockChainService4.Chain[
+                                    blockChainService4.Chain.Count - 1
+                                ];
+
+                                await p2pService.SendBlockAsync(
+                                    minedBlock,
+                                    peerIp,
+                                    otherPort
+                                );
                             }
 
-                            Console.WriteLine("20 blocks mined successfully.");
+                            Console.WriteLine("20 blocks mined and sent to peer.");
                         }
-                        catch (ArgumentException ex)
+                        catch (Exception ex)
                         {
-                            Console.WriteLine(ex.Message);
+                            Console.WriteLine($"Mining or P2P error: {ex.Message}");
                         }
                         break;
 
@@ -211,13 +254,23 @@ namespace BlockChainP33
                                 {
                                     await blockChainService4.AddBlockParallelAsync("Event System", events[i]);
                                 }
+
+                                var eventBlock = blockChainService4.Chain[
+                                    blockChainService4.Chain.Count - 1
+                                ];
+
+                                await p2pService.SendBlockAsync(
+                                    eventBlock,
+                                    peerIp,
+                                    otherPort
+                                );
                             }
 
-                            Console.WriteLine("Five event blocks were added using all three mining methods.");
+                            Console.WriteLine("Five event blocks were mined and sent to peer.");
                         }
-                        catch (ArgumentException ex)
+                        catch (Exception ex)
                         {
-                            Console.WriteLine(ex.Message);
+                            Console.WriteLine($"Event mining or P2P error: {ex.Message}");
                         }
                         break;
 
@@ -227,7 +280,11 @@ namespace BlockChainP33
                         if (int.TryParse(Console.ReadLine(), out int blockIndex))
                         {
                             var foundBlock = blockChainService4.GetBlockByIndex(blockIndex);
-                            displayService.DisplayBlock(foundBlock!);
+
+                            if (foundBlock != null)
+                                displayService.DisplayBlock(foundBlock);
+                            else
+                                Console.WriteLine("Block not found.");
                         }
                         else
                         {
@@ -364,7 +421,6 @@ namespace BlockChainP33
                         {
                             Console.WriteLine($"Audit test error: {ex.Message}");
                         }
-
                         break;
 
                     case "17":
@@ -535,13 +591,17 @@ namespace BlockChainP33
                         {
                             Console.WriteLine($"Transaction error: {ex.Message}");
                         }
+                        break;
 
+                    case "20":
+                        Console.WriteLine("\n========== MINING REWARD ==========");
+                        Console.WriteLine($"Mined blocks: {blockChainService4.Chain.Count - 1}");
+                        Console.WriteLine($"Current mining reward: {blockChainService4.GetCurrentReward()} coins");
                         break;
                 }
             }
         }
 
-        // Вибір гаманця
         static Wallet SelectWallet(
             string choice,
             Wallet alicewallet,
@@ -561,7 +621,6 @@ namespace BlockChainP33
             }
         }
 
-        // Порівняння звичайного та багатопотокового майнінгу
         static async Task CompareMining()
         {
             int difficulty = 5;
@@ -630,7 +689,6 @@ namespace BlockChainP33
             }
         }
 
-        // Перевірка цифрового підпису транзакції
         static void TestTransactionSignature(
             TransactionService transactionService,
             Wallet alicewallet,

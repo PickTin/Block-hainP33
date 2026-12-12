@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Text;
 
 namespace BlockChainP33
 {
@@ -22,6 +23,7 @@ namespace BlockChainP33
         private readonly MiningService _miningService;
         private readonly MerkleService _merkleService;
         private readonly TransactionService _transactionService = new TransactionService();
+        private readonly object _chainLock = new object();
 
         // Старе пряме поле BalanceService більше не потрібне в BlockChain:
         // перевірка балансу централізована в TransactionService.ValidateBalance().
@@ -48,13 +50,30 @@ namespace BlockChainP33
             AddGenesisBlock();
         }
 
+        // Returns the mining reward after applying one halving every five blocks.
+        public decimal GetCurrentReward()
+        {
+            int minedBlocks = Chain.Count - 1; // Exclude the genesis block.
+            int halvingCount = minedBlocks / 5;
+
+            decimal currentReward = _miningReward;
+
+            for (int i = 0; i < halvingCount; i++)
+            {
+                currentReward /= 2m;
+            }
+
+            return currentReward;
+        }
+
         // Створення генезис-блоку
         private void AddGenesisBlock()
         {
             var genesisBlock = new Block
             {
                 Index = 0,
-                TimeStamp = DateTime.UtcNow,
+                // A fixed timestamp makes the genesis block identical on every node.
+                TimeStamp = DateTime.UnixEpoch,
                 Data = "Genesis Block",
                 Author = "System",
                 PrevHash = "0",
@@ -125,7 +144,7 @@ namespace BlockChainP33
             // Додаємо комісії до винагороди майнеру.
             var coinbaseTransaction = Transaction.CreateCoinbaseTransaction(
                 minerAddress,
-                _miningReward + totalFee);
+                GetCurrentReward() + totalFee);
 
             transactionCopy.Insert(0, coinbaseTransaction);
 
@@ -194,6 +213,29 @@ namespace BlockChainP33
 
             Chain.Add(newBlock);
             AdjustDifficulty();
+        }
+
+        // Mines a block from the mempool and returns it for P2P broadcasting.
+        public Block MineBlock(Mempool mempool, string author, string minerAddress)
+        {
+            if (mempool == null)
+                throw new ArgumentNullException(nameof(mempool));
+
+            lock (_chainLock)
+            {
+                var pending = mempool.SelectTransactionsFairly(MaxTransactionsPerBlock);
+                var newBlock = CreateNewBlock(
+                    pending, author, minerAddress, new List<Transaction>());
+
+                _miningService.MineBlockAsync(newBlock, _difficulty)
+                    .GetAwaiter().GetResult();
+
+                Chain.Add(newBlock);
+                AdjustDifficulty();
+                mempool.RemoveTransactions(pending);
+
+                return newBlock;
+            }
         }
 
         // Створення блоку історії подій.
@@ -294,6 +336,151 @@ namespace BlockChainP33
                 pending, author, minerAddress, new List<Transaction>());
 
             mempool.RemoveTransactions(pending);
+        }
+
+        // Validates a block received from another P2P node.
+        private (bool IsValid, string ErrorMessage) ValidateBlock(Block block)
+        {
+            if (block == null)
+                return (false, "Block cannot be null.");
+
+            if (block.Transactions == null)
+                return (false, "Block transactions cannot be null.");
+
+            if (block.Transactions.Any(tx => tx == null))
+                return (false, "Block contains a null transaction.");
+
+            if (string.IsNullOrWhiteSpace(block.Author) ||
+                string.IsNullOrWhiteSpace(block.Data))
+                return (false, "Block author and data must not be empty.");
+
+            if (Chain == null || Chain.Count == 0)
+                return (false, "Local blockchain is not initialized.");
+
+            var lastBlock = Chain[Chain.Count - 1];
+
+            if (block.Index != lastBlock.Index + 1)
+                return (false, "Block index is invalid.");
+
+            if (block.PrevHash != lastBlock.Hash)
+                return (false, "Previous hash does not match the latest local block.");
+
+            if (block.Difficulty != _difficulty)
+                return (false, "Block difficulty does not match the expected network difficulty.");
+
+            if (block.Difficulty < 1 || block.Difficulty > 64)
+                return (false, "Block difficulty is outside the supported range.");
+
+            if (string.IsNullOrWhiteSpace(block.Hash) ||
+                block.Hash != _hashingService.ComputeBlockHash(block))
+                return (false, "Block hash does not match its data.");
+
+            if (!block.Hash.StartsWith(
+                new string('0', block.Difficulty), StringComparison.Ordinal))
+                return (false, "Block does not satisfy Proof of Work.");
+
+            if (block.MerkleRoot != _merkleService.ComputeMerkleRoot(block.Transactions))
+                return (false, "Merkle Root does not match block transactions.");
+
+            // Event blocks are valid without transactions or a Coinbase transaction.
+            if (block.Transactions.Count == 0)
+                return (true, string.Empty);
+
+            var coinbaseTransactions = block.Transactions
+                .Where(tx => tx.IsCoinbase)
+                .ToList();
+
+            if (coinbaseTransactions.Count != 1 ||
+                !block.Transactions[0].IsCoinbase)
+                return (false, "A transaction block must contain exactly one Coinbase transaction at position zero.");
+
+            var coinbase = block.Transactions[0];
+
+            if (string.IsNullOrWhiteSpace(coinbase.Id) ||
+                string.IsNullOrWhiteSpace(coinbase.To) ||
+                coinbase.From != "COINBASE" ||
+                coinbase.Fee != 0 ||
+                coinbase.Signature != string.Empty ||
+                coinbase.PublicKey == null ||
+                coinbase.PublicKey.Length != 0)
+                return (false, "Coinbase transaction data is invalid.");
+
+            var regularTransactions = block.Transactions.Skip(1).ToList();
+
+            if (regularTransactions.Count > MaxTransactionsPerBlock)
+                return (false, "Block contains more regular transactions than allowed.");
+
+            var acceptedTransactions = new List<Transaction>();
+            var knownIds = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var existingBlock in Chain)
+            {
+                foreach (var existingTransaction in existingBlock.Transactions)
+                {
+                    if (existingTransaction != null)
+                        knownIds.Add(existingTransaction.Id);
+                }
+            }
+
+            decimal totalFees = 0;
+
+            foreach (var tx in regularTransactions)
+            {
+                if (tx == null)
+                    return (false, "Block contains a null transaction.");
+
+                if (tx.IsCoinbase)
+                    return (false, "Coinbase transaction must only appear at position zero.");
+
+                if (string.IsNullOrWhiteSpace(tx.Id) || !knownIds.Add(tx.Id))
+                    return (false, "Transaction ID is empty or already exists in the blockchain.");
+
+                var balanceResult = _transactionService.ValidateBalance(
+                    tx, Chain, acceptedTransactions);
+
+                if (!balanceResult.isValid)
+                    return (false, $"Invalid transaction: {balanceResult.errorMessage}");
+
+                acceptedTransactions.Add(tx);
+                totalFees += tx.Fee;
+            }
+
+            decimal expectedReward = GetCurrentReward() + totalFees;
+
+            if (coinbase.Amount != expectedReward)
+                return (false, $"Invalid Coinbase amount. Expected {expectedReward}, received {coinbase.Amount}.");
+
+            var coinbaseValidation = _transactionService.ValidateTransaction(coinbase);
+
+            if (!coinbaseValidation.isValid)
+                return (false, $"Invalid Coinbase transaction: {coinbaseValidation.errorMessage}");
+
+            return (true, string.Empty);
+        }
+
+        // Adds a received block only when all block and transaction checks pass.
+        public bool TryAddBlock(Block block)
+        {
+            return TryAddBlock(block, out _);
+        }
+
+        public bool TryAddBlock(Block block, out string errorMessage)
+        {
+            lock (_chainLock)
+            {
+                var validation = ValidateBlock(block);
+
+                if (!validation.IsValid)
+                {
+                    errorMessage = validation.ErrorMessage;
+                    return false;
+                }
+
+                Chain.Add(block);
+                AdjustDifficulty();
+                errorMessage = string.Empty;
+                return true;
+            }
         }
 
         // Детальна перевірка потрібна для визначення першого пошкодженого блоку.
