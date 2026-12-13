@@ -11,55 +11,149 @@ namespace BlockChainP33
         static async Task Main(string[] args)
         {
             Console.Write("Enter your node port: ");
-            if (!int.TryParse(Console.ReadLine(), out int port))
+            if (!TryReadPort(out int port))
             {
                 Console.WriteLine("Invalid port.");
                 return;
             }
 
-            string peerIp =  "127.0.0.1";
-
-            Console.Write("Enter peer port: ");
-            if (!int.TryParse(Console.ReadLine(), out int otherPort))
+            Console.Write("Enter bootstrap IP (Enter to skip): ");
+            string peerIp = (Console.ReadLine() ?? "").Trim();
+            int otherPort = 0;
+            if (peerIp.Length > 0)
             {
-                Console.WriteLine("Invalid peer port.");
-                return;
+                Console.Write("Enter bootstrap port: ");
+                if (!System.Net.IPAddress.TryParse(peerIp, out _) || !TryReadPort(out otherPort))
+                {
+                    Console.WriteLine("Invalid bootstrap IP or port.");
+                    return;
+                }
             }
 
             var displayService = new DisplayService();
-            var blockChainService4 = new BlockChain();
 
+            
             var transactionService = new TransactionService();
             var mempool = new Mempool(transactionService);
             var walletService = new WalletService();
             var balanceService = new BalanceService();
 
+            // Create storage for this node.
+            var storageService = new NodeStorageService(port);
+
+            // Create blockchain before initializing P2P.
+            var blockChainService4 = new BlockChain();
+
+            // Restore blockchain.
+            if (storageService.LoadBlockchain(blockChainService4, out string loadError))
+            {
+                Console.WriteLine("Blockchain restored successfully.");
+            }
+            else
+            {
+                Console.WriteLine($"Blockchain was not restored: {loadError}");
+                Console.WriteLine("Starting with a new blockchain.");
+            }
+
+            // Restore wallets.
+            var wallets = storageService.LoadWallets();
+
+            Wallet bobwallet = wallets.FirstOrDefault(w => w.Name == "Bob")
+                ?? walletService.CreateWallet("Bob");
+
+            Wallet alicewallet = wallets.FirstOrDefault(w => w.Name == "Alice")
+                ?? walletService.CreateWallet("Alice");
+
+            Wallet charliewallet = wallets.FirstOrDefault(w => w.Name == "Charlie")
+                ?? walletService.CreateWallet("Charlie");
+
+            // Add missing default wallets.
+            if (!wallets.Any(w => w.Address == bobwallet.Address))
+                wallets.Add(bobwallet);
+
+            if (!wallets.Any(w => w.Address == alicewallet.Address))
+                wallets.Add(alicewallet);
+
+            if (!wallets.Any(w => w.Address == charliewallet.Address))
+                wallets.Add(charliewallet);
+
+            // Restore pending transactions.
+            storageService.LoadMempool(mempool, blockChainService4.Chain);
+
+            // Restore active wallet.
+            string activeWalletAddress = storageService.LoadActiveWalletAddress();
+
+            Wallet activeWallet = wallets.FirstOrDefault(
+                w => w.Address == activeWalletAddress
+            ) ?? alicewallet;
+
+            activeWalletAddress = activeWallet.Address;
+
+            Console.WriteLine("Wallets restored:");
+            Console.WriteLine($"Alice: {alicewallet.Address}");
+            Console.WriteLine($"Bob: {bobwallet.Address}");
+            Console.WriteLine($"Charlie: {charliewallet.Address}");
+            Console.WriteLine($"Active wallet: {activeWallet.Name}");
+            Console.WriteLine($"Pending transactions: {mempool.Pending.Count}");
+
+            // Initialize P2P after restoring the node state.
             var p2pService = new P2pService(
                 blockChainService4,
                 port,
                 mempool
             );
 
-            p2pService.AddPeer(peerIp, otherPort);
+            // Restore known peers and add the configured peer.
+            p2pService.LoadPeers(storageService.LoadPeers());
+            if (otherPort != 0)
+                p2pService.AddPeer(peerIp, otherPort);
 
-            p2pService.StartListening();
+            bool SaveNodeState()
+            {
+                lock (blockChainService4.StateLock)
+                {
+                    try
+                    {
+                        storageService.SaveAll(
+                            blockChainService4, mempool, wallets, activeWalletAddress, p2pService.GetPeers());
+                        return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"Failed to save node state: {ex.Message}");
+                        return false;
+                    }
+                }
+            }
 
-            Console.WriteLine($"P2P node started on port {port}.");
-            Console.WriteLine($"Peer: {peerIp}:{otherPort}");
+            (bool isValid, string errorMessage) QueueTransaction(Transaction transaction)
+            {
+                lock (blockChainService4.StateLock)
+                    return mempool.AddTransaction(transaction, blockChainService4.Chain);
+            }
 
-            // Create wallets.
-            var bobwallet = walletService.CreateWallet("Bob");
-            var alicewallet = walletService.CreateWallet("Alice");
-            var charliewallet = walletService.CreateWallet("Charlie");
+            p2pService.StateChanged += () =>
+            {
+                if (SaveNodeState())
+                    Console.WriteLine("Node state saved after P2P update.");
+            };
 
-            Console.WriteLine("Wallets created:");
-            Console.WriteLine($"Alice: {alicewallet.Address}");
-            Console.WriteLine($"Bob: {bobwallet.Address}");
-            Console.WriteLine($"Charlie: {charliewallet.Address}");
+            try
+            {
+                p2pService.StartListening();
+            }
+            catch (System.Net.Sockets.SocketException ex)
+            {
+                Console.WriteLine($"Could not start the P2P listener: {ex.Message}");
+                return;
+            }
+
+            SaveNodeState();
 
             while (true)
             {
                 Console.WriteLine("\nSelect an option:");
+                Console.WriteLine("0. Exit");
                 Console.WriteLine("1. Mine Block");
                 Console.WriteLine("2. Add Transaction");
                 Console.WriteLine("3. Display Chain");
@@ -72,56 +166,40 @@ namespace BlockChainP33
                 Console.WriteLine("10. Create 5 Event Blocks");
                 Console.WriteLine("11. Find Block by Index");
                 Console.WriteLine("12. Search Events by Text");
-                Console.WriteLine("13. Modify Second Block (Security Test)");
-                Console.WriteLine("14. Exit");
-                Console.WriteLine("15. Run Blockchain Audit");
-                Console.WriteLine("16. TEMPORARY: Run Audit Tampering Test");
-                Console.WriteLine("17. Test Forged Transaction");
-                Console.WriteLine("18. Economy Audit");
-                Console.WriteLine("19. Create Custom Transaction");
-                Console.WriteLine("20. Check Current Mining Reward");
-                Console.WriteLine("21. Mining Statistics");
+                Console.WriteLine("13. Test Block Tampering on a Demo Chain");
+                Console.WriteLine("14. Run Blockchain Audit");
+                Console.WriteLine("15. Test Transaction Tampering on a Demo Chain");
+                Console.WriteLine("16. Test Forged Transaction");
+                Console.WriteLine("17. Economy Audit");
+                Console.WriteLine("18. Create Custom Transaction");
+                Console.WriteLine("19. Check Current Mining Reward");
+                Console.WriteLine("20. Mining Statistics");
+                Console.WriteLine("21. Synchronize Blockchain");
+                Console.WriteLine("22. Create Wallet");
+                Console.WriteLine("23. List Wallets / Select Active Wallet");
+                Console.WriteLine("24. Transfer from Active Wallet");
+                Console.WriteLine("25. Blockchain Explorer / Merkle Proof");
 
                 var enter = Console.ReadLine();
 
                 switch (enter)
                 {
+                    case null:
+                    case "0":
+                        p2pService.StopListening();
+                        Console.WriteLine(SaveNodeState() ? "Node state saved. Goodbye." : "Exiting after a save error.");
+                        return;
                     case "1":
                         try
                         {
-                            Console.WriteLine("\nSelect miner:");
-                            Console.WriteLine("1. Alice");
-                            Console.WriteLine("2. Bob");
-                            Console.WriteLine("3. Charlie");
+                            var newBlock = blockChainService4.MineBlock(
+                                mempool, activeWallet.Name, activeWallet.Address);
 
-                            Wallet miner = SelectWallet(
-                                Console.ReadLine(),
-                                alicewallet,
-                                bobwallet,
-                                charliewallet
-                            );
-
-                            if (miner == null)
-                            {
-                                Console.WriteLine("Invalid miner.");
-                                break;
-                            }
-
-                            mempool.RemoveExpiredTransactions();
-                            blockChainService4.AddBlock(
-                                mempool,
-                                miner.Name,
-                                miner.Address
-                            );
-
-                            var newBlock = blockChainService4.Chain[
-                                blockChainService4.Chain.Count - 1
-                            ];
-
-                            await p2pService.SendBroadcastAsync("Block", newBlock);
+                            SaveNodeState();
+                            await p2pService.BroadcastBlockAsync(newBlock);
 
                             Console.WriteLine(
-                                $"Block #{newBlock.Index} mined by {miner.Name} and sent to peer."
+                                $"Block #{newBlock.Index} mined by {activeWallet.Name}. Reward address: {activeWallet.Address}"
                             );
                         }
                         catch (Exception ex)
@@ -141,10 +219,7 @@ namespace BlockChainP33
                                 bobwallet
                             );
 
-                            var addResult = mempool.AddTransaction(
-                                transaction,
-                                blockChainService4.Chain
-                            );
+                            var addResult = QueueTransaction(transaction);
 
                             if (!addResult.isValid)
                             {
@@ -160,6 +235,7 @@ namespace BlockChainP33
 
                             try
                             {
+                                SaveNodeState();
                                 await p2pService.BroadcastTransactionAsync(transaction);
 
                                 Console.WriteLine(
@@ -181,7 +257,10 @@ namespace BlockChainP33
 
 
                     case "3":
-                        displayService.DisplayChain(blockChainService4);
+                        lock (blockChainService4.StateLock)
+                        {
+                            displayService.DisplayChain(blockChainService4);
+                        }
                         break;
 
                     
@@ -195,7 +274,7 @@ namespace BlockChainP33
                             TimeSpan waitingTime = mempool.GetWaitingTime(transaction);
 
                             Console.WriteLine(
-                                $"From: {transaction.From}, " +
+                                $"ID: {transaction.Id}, From: {transaction.From}, " +
                                 $"To: {transaction.To}, " +
                                 $"Amount: {transaction.Amount}, " +
                                 $"Waiting: {waitingTime.TotalSeconds:F1} seconds"
@@ -209,16 +288,19 @@ namespace BlockChainP33
 
 
                     case "5":
-                        var validation = blockChainService4.ValidateChainDetailed();
+                        lock (blockChainService4.StateLock)
+                        {
+                            var validation = blockChainService4.ValidateChainDetailed();
 
-                        if (validation.IsValid)
-                        {
-                            Console.WriteLine("Blockchain is valid.");
-                        }
-                        else
-                        {
-                            Console.WriteLine($"Blockchain is corrupted at block #{validation.InvalidBlockIndex}.");
-                            Console.WriteLine($"Reason: {validation.ErrorMessage}");
+                            if (validation.IsValid)
+                            {
+                                Console.WriteLine("Blockchain is valid.");
+                            }
+                            else
+                            {
+                                Console.WriteLine($"Blockchain is corrupted at block #{validation.InvalidBlockIndex}.");
+                                Console.WriteLine($"Reason: {validation.ErrorMessage}");
+                            }
                         }
                         break;
 
@@ -227,22 +309,15 @@ namespace BlockChainP33
                         {
                             for (int i = 0; i < 20; i++)
                             {   
-                                mempool.RemoveExpiredTransactions();
-                                blockChainService4.AddBlock(
-                                    mempool,
-                                    "Bob",
-                                    bobwallet.Address
-                                );
-
-                                var minedBlock = blockChainService4.Chain[
-                                    blockChainService4.Chain.Count - 1
-                                ];
+                                var minedBlock = blockChainService4.MineBlock(
+                                    mempool, activeWallet.Name, activeWallet.Address);
 
                                 Console.WriteLine($"Block #{minedBlock.Index} mined.");
 
                                 try
                                 {
-                                    await p2pService.SendBroadcastAsync("Block", minedBlock);
+                                    SaveNodeState();
+                                    await p2pService.BroadcastBlockAsync(minedBlock);
                                 }
                                 catch (Exception ex)
                                 {
@@ -258,10 +333,36 @@ namespace BlockChainP33
                         }
                         break;
                     case "7":
-                        Console.WriteLine("\n========== WALLET BALANCES ==========");
-                        Console.WriteLine($"Bob: {balanceService.GetBalance(bobwallet.Address, blockChainService4.Chain)}");
-                        Console.WriteLine($"Alice: {balanceService.GetBalance(alicewallet.Address, blockChainService4.Chain)}");
-                        Console.WriteLine($"Charlie: {balanceService.GetBalance(charliewallet.Address, blockChainService4.Chain)}");
+                        lock (blockChainService4.StateLock)
+                        {
+                            mempool.RemoveExpiredTransactions();
+                            Console.WriteLine("\n========== WALLET BALANCES ==========");
+
+                            foreach (Wallet wallet in wallets)
+                            {
+                                decimal confirmedBalance = balanceService.GetBalance(
+                                    wallet.Address,
+                                    blockChainService4.Chain
+                                );
+
+                                decimal reservedFunds = mempool.Pending
+                                    .Where(tx => tx.From == wallet.Address && !tx.IsCoinbase)
+                                    .Sum(tx => tx.Amount + tx.Fee);
+
+                                decimal availableBalance = confirmedBalance - reservedFunds;
+
+                                Console.WriteLine($"\nName: {wallet.Name}");
+                                Console.WriteLine($"Address: {wallet.Address}");
+                                Console.WriteLine($"Confirmed balance: {confirmedBalance}");
+                                Console.WriteLine($"Reserved funds: {reservedFunds}");
+                                Console.WriteLine($"Available balance: {availableBalance}");
+
+                                if (wallet.Address == activeWallet.Address)
+                                    Console.WriteLine("Active wallet: YES");
+                            }
+
+                            Console.WriteLine("=====================================");
+                        }
                         break;
 
                     case "8":
@@ -291,28 +392,15 @@ namespace BlockChainP33
 
                             for (int i = 0; i < events.Length; i++)
                             {
-                                if (i % 3 == 0)
+                                Block eventBlock = (i % 3) switch
                                 {
-                                    blockChainService4.AddBlock("Event System", events[i]);
-                                }
-                                else if (i % 3 == 1)
-                                {
-                                    await blockChainService4.AddBlockAsync("Event System", events[i]);
-                                }
-                                else
-                                {
-                                    await blockChainService4.AddBlockParallelAsync("Event System", events[i]);
-                                }
+                                    0 => blockChainService4.AddBlock("Event System", events[i]),
+                                    1 => await blockChainService4.AddBlockAsync("Event System", events[i]),
+                                    _ => await blockChainService4.AddBlockParallelAsync("Event System", events[i])
+                                };
 
-                                var eventBlock = blockChainService4.Chain[
-                                    blockChainService4.Chain.Count - 1
-                                ];
-
-                                await p2pService.SendBlockAsync(
-                                    eventBlock,
-                                    peerIp,
-                                    otherPort
-                                );
+                                SaveNodeState();
+                                await p2pService.BroadcastBlockAsync(eventBlock);
                             }
 
                             Console.WriteLine("Five event blocks were mined and sent to peer.");
@@ -328,12 +416,14 @@ namespace BlockChainP33
 
                         if (int.TryParse(Console.ReadLine(), out int blockIndex))
                         {
-                            var foundBlock = blockChainService4.GetBlockByIndex(blockIndex);
-
-                            if (foundBlock != null)
-                                displayService.DisplayBlock(foundBlock);
-                            else
-                                Console.WriteLine("Block not found.");
+                            lock (blockChainService4.StateLock)
+                            {
+                                var foundBlock = blockChainService4.GetBlockByIndex(blockIndex);
+                                if (foundBlock != null)
+                                    displayService.DisplayBlock(foundBlock);
+                                else
+                                    Console.WriteLine("Block not found.");
+                            }
                         }
                         else
                         {
@@ -352,67 +442,77 @@ namespace BlockChainP33
                             break;
                         }
 
-                        var foundBlocks = blockChainService4.SearchByData(keyword);
+                        lock (blockChainService4.StateLock)
+                        {
+                            var foundBlocks = blockChainService4.SearchByData(keyword);
 
-                        if (foundBlocks.Count == 0)
-                        {
-                            Console.WriteLine("No events matching this text were found.");
-                        }
-                        else
-                        {
-                            foreach (var foundBlock in foundBlocks)
-                                displayService.DisplayBlock(foundBlock);
+                            if (foundBlocks.Count == 0)
+                            {
+                                Console.WriteLine("No events matching this text were found.");
+                            }
+                            else
+                            {
+                                foreach (var foundBlock in foundBlocks)
+                                    displayService.DisplayBlock(foundBlock);
+                            }
                         }
                         break;
 
                     case "13":
-                        if (!blockChainService4.TamperWithSecondBlock())
-                        {
-                            Console.WriteLine("The second block does not exist yet. Add a block first.");
-                            break;
-                        }
-
-                        Console.WriteLine("The second block data was modified without recalculating its hash.");
-
-                        var tamperValidation = blockChainService4.ValidateChainDetailed();
-
-                        Console.WriteLine($"Blockchain is valid: {tamperValidation.IsValid}");
-                        Console.WriteLine($"First invalid block: {tamperValidation.InvalidBlockIndex}");
-                        Console.WriteLine($"Reason: {tamperValidation.ErrorMessage}");
-                        break;
-
-                    case "14":
-                        return;
-
-                    case "15":
-                        blockChainService4.AuditBlockchain(
-                            alicewallet,
-                            bobwallet,
-                            charliewallet
-                        );
-                        break;
-
-                    case "16":
                         try
                         {
-                            if (mempool.Count > 0)
+                            var tamperChain = new BlockChain();
+                            tamperChain.AddBlock("Security Test", "Original demo block data.");
+
+                            if (!tamperChain.TamperWithSecondBlock())
                             {
-                                Console.WriteLine(
-                                    "Please mine pending transactions before running this test.");
+                                Console.WriteLine("The demo chain has no second block.");
                                 break;
                             }
 
+                            Console.WriteLine("The second demo block was modified without recalculating its hash.");
+                            var tamperValidation = tamperChain.ValidateChainDetailed();
+
+                            Console.WriteLine($"Demo blockchain is valid: {tamperValidation.IsValid}");
+                            Console.WriteLine($"First invalid block: {tamperValidation.InvalidBlockIndex}");
+                            Console.WriteLine($"Reason: {tamperValidation.ErrorMessage}");
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"Block tampering test error: {ex.Message}");
+                        }
+                        break;
+
+                
+
+                    case "14":
+                        lock (blockChainService4.StateLock)
+                        {
+                            blockChainService4.AuditBlockchain(
+                                alicewallet,
+                                bobwallet,
+                                charliewallet
+                            );
+                        }
+                        break;
+
+                    case "15":
+                        try
+                        {
+                            var auditChain = new BlockChain();
+                            var auditMempool = new Mempool(transactionService);
+
                             if (balanceService.GetBalance(
                                     bobwallet.Address,
-                                    blockChainService4.Chain) < 1)
+                                    auditChain.Chain) < 1)
                             {
-                                blockChainService4.AddBlock(
-                                    mempool,
+                                auditChain.AddBlock(
+                                    auditMempool,
                                     "Bob",
                                     bobwallet.Address
                                 );
 
-                                Console.WriteLine("Coinbase reward created for Bob.");
+                                Console.WriteLine("Coinbase reward created for Bob on the demo chain.");
                             }
 
                             var testTransaction = transactionService.CreateTransaction(
@@ -422,9 +522,9 @@ namespace BlockChainP33
                                 bobwallet
                             );
 
-                            var addResult = mempool.AddTransaction(
+                            var addResult = auditMempool.AddTransaction(
                                 testTransaction,
-                                blockChainService4.Chain
+                                auditChain.Chain
                             );
 
                             if (!addResult.isValid)
@@ -434,8 +534,8 @@ namespace BlockChainP33
                                 break;
                             }
 
-                            blockChainService4.AddBlock(
-                                mempool,
+                            auditChain.AddBlock(
+                                auditMempool,
                                 "Bob",
                                 bobwallet.Address
                             );
@@ -444,7 +544,7 @@ namespace BlockChainP33
                                 $"Transaction added to block. ID: {testTransaction.Id}");
 
                             var result =
-                                blockChainService4.TamperTransactionAmountForAudit(
+                                auditChain.TamperTransactionAmountForAudit(
                                     testTransaction.Id
                                 );
 
@@ -458,9 +558,9 @@ namespace BlockChainP33
                                 $"Amount changed in block #{result.BlockIndex}: " +
                                 $"{result.OldAmount} -> {result.NewAmount}");
 
-                            Console.WriteLine("\nRunning Blockchain Audit...");
+                            Console.WriteLine("\nRunning audit on the demo chain...");
 
-                            blockChainService4.AuditBlockchain(
+                            auditChain.AuditBlockchain(
                                 alicewallet,
                                 bobwallet,
                                 charliewallet
@@ -472,7 +572,7 @@ namespace BlockChainP33
                         }
                         break;
 
-                    case "17":
+                    case "16":
                         Console.WriteLine("\nBLOCKCHAIN TRANSACTION SECURITY TEST\n");
 
                         Console.WriteLine("Alice prepared a transaction for Bob.");
@@ -503,10 +603,8 @@ namespace BlockChainP33
                             $"Reason: {forgedValidation.errorMessage}"
                         );
 
-                        var forgedAddResult = mempool.AddTransaction(
-                            forgedTransaction,
-                            blockChainService4.Chain
-                        );
+                        var signatureTestMempool = new Mempool(transactionService);
+                        var forgedAddResult = signatureTestMempool.AddTransaction(forgedTransaction);
 
                         if (!forgedAddResult.isValid)
                         {
@@ -523,24 +621,26 @@ namespace BlockChainP33
 
                         Console.WriteLine("\nBLOCKCHAIN AUDIT");
 
-                        blockChainService4.AuditBlockchain(
-                            alicewallet,
-                            bobwallet,
-                            charliewallet
-                        );
+                        lock (blockChainService4.StateLock)
+                        {
+                            blockChainService4.AuditBlockchain(alicewallet, bobwallet, charliewallet);
+                        }
 
                         Console.WriteLine("\nSecurity test completed.");
                         break;
 
-                    case "18":
-                        blockChainService4.EconomyAudit(
-                            alicewallet,
-                            bobwallet,
-                            charliewallet
-                        );
+                    case "17":
+                        lock (blockChainService4.StateLock)
+                        {
+                            blockChainService4.EconomyAudit(
+                                alicewallet,
+                                bobwallet,
+                                charliewallet
+                            );
+                        }
                         break;
-                            
-                    case "19":
+
+                    case "18":
                         Console.WriteLine("\n========== CREATE CUSTOM TRANSACTION ==========");
 
                         Console.WriteLine("Select sender:");
@@ -548,7 +648,7 @@ namespace BlockChainP33
                         Console.WriteLine("2. Bob");
                         Console.WriteLine("3. Charlie");
 
-                        Wallet sender = SelectWallet(
+                        Wallet? sender = SelectWallet(
                             Console.ReadLine(),
                             alicewallet,
                             bobwallet,
@@ -566,7 +666,7 @@ namespace BlockChainP33
                         Console.WriteLine("2. Bob");
                         Console.WriteLine("3. Charlie");
 
-                        Wallet recipient = SelectWallet(
+                        Wallet? recipient = SelectWallet(
                             Console.ReadLine(),
                             alicewallet,
                             bobwallet,
@@ -615,10 +715,7 @@ namespace BlockChainP33
                                 sender
                             );
 
-                            var customAddResult = mempool.AddTransaction(
-                                customTransaction,
-                                blockChainService4.Chain
-                            );
+                            var customAddResult = QueueTransaction(customTransaction);
 
                             if (!customAddResult.isValid)
                             {
@@ -638,6 +735,7 @@ namespace BlockChainP33
 
                             try
                             {
+                                SaveNodeState();
                                 await p2pService.BroadcastTransactionAsync(customTransaction);
 
                                 Console.WriteLine(
@@ -658,26 +756,274 @@ namespace BlockChainP33
 
                         break;
 
+                    case "19":
+                        lock (blockChainService4.StateLock)
+                        {
+                            Console.WriteLine("\n========== MINING REWARD ==========");
+                            Console.WriteLine($"Mined blocks: {blockChainService4.Chain.Count - 1}");
+                            Console.WriteLine($"Current mining reward: {blockChainService4.GetCurrentReward()} coins");
+                        }
+                        break;
                     case "20":
-                        Console.WriteLine("\n========== MINING REWARD ==========");
-                        Console.WriteLine($"Mined blocks: {blockChainService4.Chain.Count - 1}");
-                        Console.WriteLine($"Current mining reward: {blockChainService4.GetCurrentReward()} coins");
+                        lock (blockChainService4.StateLock)
+                        {
+                            decimal totalCoins = blockChainService4.GetTotalCoinsCreated();
+
+                            Console.WriteLine("\n===== Mining Statistics =====");
+                            Console.WriteLine($"Total coins created: {totalCoins}");
+                            Console.WriteLine("=============================");
+                        }
                         break;
                     case "21":
-                        decimal totalCoins = blockChainService4.GetTotalCoinsCreated();
+                        await p2pService.SyncChainAsync();
+                        break;
 
-                        Console.WriteLine("\n===== Mining Statistics =====");
-                        Console.WriteLine($"Total coins created: {totalCoins}");
-                        Console.WriteLine("=============================");
+                    case "22":
+                        Console.Write("Enter new wallet name: ");
+                        string walletName = (Console.ReadLine() ?? string.Empty).Trim();
+
+                        if (string.IsNullOrWhiteSpace(walletName))
+                        {
+                            Console.WriteLine("Wallet name cannot be empty.");
+                            break;
+                        }
+
+                        if (wallets.Any(w => string.Equals(
+                                w.Name,
+                                walletName,
+                                StringComparison.OrdinalIgnoreCase)))
+                        {
+                            Console.WriteLine("A wallet with this name already exists.");
+                            break;
+                        }
+
+                        try
+                        {
+                            Wallet newWallet = walletService.CreateWallet(walletName);
+                            lock (blockChainService4.StateLock)
+                                wallets.Add(newWallet);
+
+                            Console.WriteLine("Wallet created successfully.");
+                            Console.WriteLine($"Name: {newWallet.Name}");
+                            Console.WriteLine($"Address: {newWallet.Address}");
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"Wallet creation failed: {ex.Message}");
+                        }
+                        break;
+
+                    case "23":
+                        lock (blockChainService4.StateLock)
+                        {
+                            mempool.RemoveExpiredTransactions();
+                            Console.WriteLine("\n========== AVAILABLE WALLETS ==========");
+
+                            for (int i = 0; i < wallets.Count; i++)
+                            {
+                                Wallet wallet = wallets[i];
+                                decimal confirmedBalance = balanceService.GetBalance(
+                                    wallet.Address,
+                                    blockChainService4.Chain
+                                );
+
+                                decimal reservedFunds = mempool.Pending
+                                    .Where(tx => tx.From == wallet.Address && !tx.IsCoinbase)
+                                    .Sum(tx => tx.Amount + tx.Fee);
+
+                                Console.WriteLine($"{i + 1}. {wallet.Name}");
+                                Console.WriteLine($"   Address: {wallet.Address}");
+                                Console.WriteLine($"   Confirmed: {confirmedBalance}");
+                                Console.WriteLine($"   Reserved: {reservedFunds}");
+                                Console.WriteLine($"   Available: {confirmedBalance - reservedFunds}");
+                                Console.WriteLine(wallet.Address == activeWallet.Address
+                                    ? "   [ACTIVE]"
+                                    : string.Empty);
+                            }
+                        }
+                        Console.Write("\nEnter wallet number to make active (0 to cancel): ");
+
+                        if (!int.TryParse(Console.ReadLine(), out int walletIndex))
+                        {
+                            Console.WriteLine("Invalid wallet number.");
+                            break;
+                        }
+
+                        if (walletIndex == 0)
+                            break;
+
+                        if (walletIndex < 1 || walletIndex > wallets.Count)
+                        {
+                            Console.WriteLine("Wallet not found.");
+                            break;
+                        }
+
+                        lock (blockChainService4.StateLock)
+                        {
+                            activeWallet = wallets[walletIndex - 1];
+                            activeWalletAddress = activeWallet.Address;
+                        }
+                        Console.WriteLine($"Active wallet changed to: {activeWallet.Name}");
+                        break;
+
+                    case "24":
+                        mempool.RemoveExpiredTransactions();
+                        Console.WriteLine("\n========== TRANSFER FROM ACTIVE WALLET ==========");
+                        Console.WriteLine($"Sender: {activeWallet.Name}");
+                        Console.WriteLine($"Address: {activeWallet.Address}");
+
+                        Console.Write("Enter recipient address: ");
+                        string recipientAddress = (Console.ReadLine() ?? string.Empty).Trim();
+
+                        if (!WalletService.IsValidAddress(recipientAddress))
+                        {
+                            Console.WriteLine("Invalid recipient address.");
+                            break;
+                        }
+
+                        recipientAddress = recipientAddress.ToLowerInvariant();
+                        if (recipientAddress == activeWallet.Address)
+                        {
+                            Console.WriteLine("You cannot send funds to the same wallet.");
+                            break;
+                        }
+
+                        Console.Write("Enter amount: ");
+                        if (!decimal.TryParse(Console.ReadLine(), out decimal transferAmount)
+                            || transferAmount <= 0)
+                        {
+                            Console.WriteLine("Invalid amount.");
+                            break;
+                        }
+
+                        Console.Write("Enter fee: ");
+                        if (!decimal.TryParse(Console.ReadLine(), out decimal transferFee)
+                            || transferFee < 0)
+                        {
+                            Console.WriteLine("Invalid fee.");
+                            break;
+                        }
+
+                        try
+                        {
+                            Transaction transfer = transactionService.CreateTransaction(
+                                activeWallet.Address,
+                                recipientAddress,
+                                transferAmount,
+                                transferFee,
+                                activeWallet
+                            );
+
+                            var transferResult = QueueTransaction(transfer);
+
+                            if (!transferResult.isValid)
+                            {
+                                Console.WriteLine($"Transfer rejected: {transferResult.errorMessage}");
+                                break;
+                            }
+
+                            Console.WriteLine("Transfer added to the mempool.");
+                            Console.WriteLine($"Transaction ID: {transfer.Id}");
+                            Console.WriteLine($"Total reserved: {transferAmount + transferFee}");
+                            lock (blockChainService4.StateLock)
+                            {
+                                var confirmed = balanceService.GetBalance(activeWallet.Address, blockChainService4.Chain);
+                                var reserved = mempool.Pending
+                                    .Where(tx => tx.From == activeWallet.Address && !tx.IsCoinbase)
+                                    .Sum(tx => tx.Amount + tx.Fee);
+                                Console.WriteLine($"Remaining available balance: {confirmed - reserved}");
+                            }
+
+                            try
+                            {
+                                SaveNodeState();
+                                await p2pService.BroadcastTransactionAsync(transfer);
+                                Console.WriteLine("Transaction broadcast completed.");
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.WriteLine($"Transaction saved locally, but broadcast failed: {ex.Message}");
+                            }
+                        }
+                        catch (ArgumentException ex)
+                        {
+                            Console.WriteLine($"Transfer error: {ex.Message}");
+                        }
+                        break;
+                    case "25":
+                        Console.WriteLine("\n========== BLOCKCHAIN EXPLORER ==========");
+
+                        Console.Write("Enter transaction ID: ");
+                        string searchTransactionId =
+                            (Console.ReadLine() ?? string.Empty).Trim();
+
+                        if (string.IsNullOrWhiteSpace(searchTransactionId))
+                        {
+                            Console.WriteLine("Transaction ID cannot be empty.");
+                            break;
+                        }
+
+                        Console.Write("Request a proof from peers first? (y/N): ");
+                        bool requestPeers = string.Equals(
+                            Console.ReadLine()?.Trim(), "y", StringComparison.OrdinalIgnoreCase);
+
+                        try
+                        {
+                            var result = await p2pService.RequestTransactionProofAsync(
+                                searchTransactionId, requestPeers);
+                            Console.WriteLine(result.Message);
+
+                            var transaction = result.Data?.Transaction;
+                            if (transaction == null)
+                                break;
+
+                            Console.WriteLine($"Source: {result.Source}");
+                            Console.WriteLine($"ID: {transaction.Id}");
+                            Console.WriteLine($"From: {transaction.From}");
+                            Console.WriteLine($"To: {transaction.To}");
+                            Console.WriteLine($"Amount: {transaction.Amount}");
+                            Console.WriteLine($"Fee: {transaction.Fee}");
+                            Console.WriteLine($"Timestamp: {transaction.Timestamp:O}");
+
+                            if (result.Data!.BlockIndex == null)
+                            {
+                                Console.WriteLine("Status: Pending in Mempool");
+                                Console.WriteLine("Confirmations: 0");
+                                break;
+                            }
+
+                            Console.WriteLine($"Status: {(result.Verified ? "Confirmed" : "Unverified")}");
+                            Console.WriteLine($"Block index: {result.Data.BlockIndex}");
+                            Console.WriteLine($"Block hash: {result.Data.BlockHash}");
+                            Console.WriteLine($"Confirmations: {result.Confirmations?.ToString() ?? "unknown"}");
+
+                            if (result.MerkleRoot != null)
+                                Console.WriteLine($"Local Merkle Root: {result.MerkleRoot}");
+
+                            foreach (var step in result.Data.Proof ?? [])
+                                Console.WriteLine($"Sibling: {step.Hash}, Position: {(step.IsLeft ? "Left" : "Right")}");
+
+                            Console.WriteLine($"Merkle Proof: {(result.Verified ? "VALID" : "UNVERIFIED")}");
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"Explorer error: {ex.Message}");
+                        }
 
                         break;
                 }
 
+                SaveNodeState();
             }
         }
 
-        static Wallet SelectWallet(
-            string choice,
+        static bool TryReadPort(out int port)
+        {
+            return int.TryParse(Console.ReadLine(), out port) && port is >= 1 and <= 65535;
+        }
+
+        static Wallet? SelectWallet(
+            string? choice,
             Wallet alicewallet,
             Wallet bobwallet,
             Wallet charliewallet)
@@ -747,7 +1093,11 @@ namespace BlockChainP33
 
             Console.WriteLine("\n========== COMPARISON ==========");
 
-            if (parallelTime < normalTime)
+            if (parallelTime <= 0 || normalTime <= 0)
+            {
+                Console.WriteLine("Mining time is below the timer resolution.");
+            }
+            else if (parallelTime < normalTime)
             {
                 Console.WriteLine(
                     $"Parallel mining is faster. Speedup: {normalTime / parallelTime:F2}x"

@@ -25,6 +25,9 @@ namespace BlockChainP33
         private readonly MerkleService _merkleService;
         private readonly TransactionService _transactionService = new TransactionService();
         private readonly object _chainLock = new object();
+        private readonly string _genesisHash;
+        private readonly int _genesisDifficulty;
+        internal object StateLock => _chainLock;
 
         // Старе пряме поле BalanceService більше не потрібне в BlockChain:
         // перевірка балансу централізована в TransactionService.ValidateBalance().
@@ -33,7 +36,7 @@ namespace BlockChainP33
 
         // Складність майнінгу
         public int _difficulty { get; private set; } = 5;
-
+        public int CurrentDifficulty => _difficulty;
         public BlockChain() : this(5)
         {
         }
@@ -49,6 +52,8 @@ namespace BlockChainP33
             _merkleService = new MerkleService();
 
             AddGenesisBlock();
+            _genesisHash = Chain[0].Hash;
+            _genesisDifficulty = _difficulty;
         }
 
         // Returns the mining reward after applying one halving every five blocks.
@@ -264,38 +269,33 @@ namespace BlockChainP33
             };
         }
 
-        // Синхронне додавання блоку-події.
-        public void AddBlock(string author, string eventData)
+        public Block AddBlock(string author, string eventData)
         {
-            var newBlock = CreateEventBlock(author, eventData);
-
-            _miningService.MineBlockAsync(newBlock, _difficulty)
-                .GetAwaiter().GetResult();
-
-            Chain.Add(newBlock);
-            AdjustDifficulty();
+            return AddBlockAsync(author, eventData).GetAwaiter().GetResult();
         }
 
-        // Асинхронне додавання блоку-події з однопотоковим майнінгом.
-        public async Task AddBlockAsync(string author, string eventData)
+        public Task<Block> AddBlockAsync(string author, string eventData)
         {
-            var newBlock = CreateEventBlock(author, eventData);
-
-            await _miningService.MineBlockAsync(newBlock, _difficulty);
-
-            Chain.Add(newBlock);
-            AdjustDifficulty();
+            return MineEventBlockAsync(author, eventData, _miningService.MineBlockAsync);
         }
 
-        // Асинхронне додавання блоку-події з багатопотоковим майнінгом.
-        public async Task AddBlockParallelAsync(string author, string eventData)
+        public Task<Block> AddBlockParallelAsync(string author, string eventData)
         {
-            var newBlock = CreateEventBlock(author, eventData);
+            return MineEventBlockAsync(author, eventData, _miningService.MineBlockParallelAsync);
+        }
 
-            await _miningService.MineBlockParallelAsync(newBlock, _difficulty);
+        private async Task<Block> MineEventBlockAsync(
+            string author, string eventData, Func<Block, int, Task> mine)
+        {
+            Block block;
+            lock (_chainLock)
+                block = CreateEventBlock(author, eventData);
 
-            Chain.Add(newBlock);
-            AdjustDifficulty();
+            await mine(block, block.Difficulty);
+            if (!TryAddBlock(block, out string error))
+                throw new InvalidOperationException(error);
+
+            return block;
         }
 
         // Синхронне додавання блоку з використанням мемпулу.
@@ -423,6 +423,9 @@ namespace BlockChainP33
                 }
             }
 
+            if (!knownIds.Add(coinbase.Id))
+                return (false, "Coinbase transaction ID already exists in the blockchain.");
+
             decimal totalFees = 0;
 
             foreach (var tx in regularTransactions)
@@ -484,6 +487,7 @@ namespace BlockChainP33
             }
         }
 
+        
         public bool TryReplaceChain(List<Block> newChain)
         {
             return TryReplaceChain(newChain, null);
@@ -491,40 +495,125 @@ namespace BlockChainP33
 
         public bool TryReplaceChain(List<Block> newChain, Mempool? mempool)
         {
-            if (newChain == null || newChain.Count <= Chain.Count)
+            lock (_chainLock)
+            {
+                if (newChain == null || newChain.Count == 0)
+                    return false;
+
+                // All nodes must share the same genesis block.
+                if (newChain[0]?.Hash != _genesisHash)
+                    return false;
+
+                BigInteger myChainWork = GetChainWork(Chain);
+                BigInteger newChainWork = GetChainWork(newChain);
+
+                // Replace the chain only if it has more cumulative work.
+                if (newChainWork <= myChainWork)
+                    return false;
+
+                // Validate the complete candidate chain before replacing the current one.
+                if (!IsCandidateChainValid(newChain, out int newDifficulty))
                 return false;
 
-            var myChainWork = GetChainWork(Chain);
-            var newChainWork = GetChainWork(newChain);
+                // Collect transactions from the old mempool and old blockchain.
+                var transactionsToRestore = new List<Transaction>();
 
-            if (newChainWork <= myChainWork)
-                return false;
-
-            var transactions = newChain.SelectMany(b => b.Transactions)
-                .Where(t => !t.IsCoinbase)
-                .ToList();
-
-            if (mempool != null)
-            {
-                transactions = mempool.Pending
-                    .Concat(transactions)
-                    .DistinctBy(t => t.Id)
-                    .ToList();
-            }
-
-            Chain = new List<Block>(newChain);
-
-            if (mempool != null)
-            {
-                mempool.RemoveTransactions(mempool.Pending.ToList());
-                foreach (var item in transactions)
+                if (mempool != null)
                 {
-                    mempool.AddTransaction(item, Chain);
+                    transactionsToRestore.AddRange(mempool.Pending);
                 }
-            }
 
-            return true;
+                transactionsToRestore.AddRange(
+                    Chain.SelectMany(block => block.Transactions)
+                        .Where(tx => tx != null && !tx.IsCoinbase)
+                );
+
+                // Exclude transactions already confirmed in the new chain.
+                var confirmedIds = newChain
+                    .SelectMany(block => block.Transactions)
+                    .Where(tx => tx != null && !tx.IsCoinbase)
+                    .Select(tx => tx.Id)
+                    .ToHashSet(StringComparer.Ordinal);
+
+                transactionsToRestore = transactionsToRestore
+                    .Where(tx => tx != null && !tx.IsCoinbase)
+                    .Where(tx => !confirmedIds.Contains(tx.Id))
+                    .DistinctBy(tx => tx.Id)
+                    .ToList();
+
+                // Replace the current chain.
+                Chain = new List<Block>(newChain);
+                _difficulty = newDifficulty;
+
+                // Restore only transactions that are not confirmed in the new chain.
+                if (mempool != null)
+                {
+                    mempool.RemoveTransactions(mempool.Pending.ToList());
+
+                    foreach (var transaction in transactionsToRestore)
+                    {
+                        mempool.AddTransaction(transaction, Chain);
+                    }
+                }
+
+                return true;
+            }
         }
+
+        // Validates a candidate chain without permanently changing the current chain.
+    private bool IsCandidateChainValid(
+            List<Block> candidate,
+            out int resultingDifficulty)
+        {
+            resultingDifficulty = _difficulty;
+
+            if (candidate == null || candidate.Count == 0)
+                return false;
+
+            var originalChain = Chain;
+            int originalDifficulty = _difficulty;
+
+            try
+            {
+                var genesis = candidate[0];
+                if (genesis == null ||
+                    genesis.Hash != _genesisHash ||
+                    genesis.Difficulty != _genesisDifficulty ||
+                    genesis.Transactions == null || genesis.Transactions.Count != 0 ||
+                    genesis.Hash != _hashingService.ComputeBlockHash(genesis))
+                    return false;
+
+                Chain = new List<Block> { genesis };
+                _difficulty = candidate[0].Difficulty;
+
+                for (int i = 1; i < candidate.Count; i++)
+                {
+                    var validation = ValidateBlock(candidate[i]);
+
+                    if (!validation.IsValid)
+                        return false;
+
+                    Chain.Add(candidate[i]);
+                    AdjustDifficulty();
+                }
+
+                resultingDifficulty = _difficulty;
+                return true;
+            }
+            finally
+            {
+                Chain = originalChain;
+                _difficulty = originalDifficulty;
+            }
+        }
+
+
+        internal bool IsConsensusValid()
+        {
+            lock (_chainLock)
+                return IsCandidateChainValid(Chain, out _);
+        }
+
         // Детальна перевірка потрібна для визначення першого пошкодженого блоку.
         // IsChainValid() залишається як сумісний bool-метод.
         public (bool IsValid, int? InvalidBlockIndex, string ErrorMessage)
@@ -576,6 +665,9 @@ namespace BlockChainP33
                             $"Invalid transaction: {validationResult.errorMessage}");
                 }
             }
+
+            if (!IsConsensusValid())
+                return (false, null, "Blockchain failed consensus validation.");
 
             return (true, null, "Blockchain integrity check passed.");
         }
@@ -899,16 +991,94 @@ namespace BlockChainP33
 
             return totalCoins;
         }
+    
         public BigInteger GetChainWork(List<Block> chain)
         {
+            if (chain == null)
+                throw new ArgumentNullException(nameof(chain));
+
             BigInteger totalWork = 0;
 
             foreach (var block in chain)
-            {                
-                totalWork += BigInteger.Pow(16, block.Difficulty);
-            }
+            {
+                    if (block == null || block.Difficulty < 1 || block.Difficulty > 64)
+                        throw new ArgumentException("Invalid block or difficulty.");
 
-            return totalWork;
+                    totalWork += BigInteger.Pow(16, block.Difficulty);
+            }
+                return totalWork;
+            }
+            
+        public bool TryRestoreState(
+            List<Block> blocks,
+            int difficulty,
+            out string errorMessage)
+        {
+            lock (_chainLock)
+            {
+                if (blocks == null || blocks.Count == 0)
+                {
+                    errorMessage = "Blockchain data is empty.";
+                    return false;
+                }
+
+                if (difficulty < 1 || difficulty > 64)
+                {
+                    errorMessage = "Invalid blockchain difficulty.";
+                    return false;
+                }
+
+                if (blocks.Any(block =>
+                    block == null ||
+                    block.Transactions == null ||
+                    block.Transactions.Any(tx => tx == null)))
+                {
+                    errorMessage = "Blockchain contains invalid blocks.";
+                    return false;
+                }
+
+                if (blocks[0].Index != 0 ||
+                    blocks[0].PrevHash != "0" ||
+                    blocks[0].TimeStamp != DateTime.UnixEpoch ||
+                    blocks[0].Data != "Genesis Block" ||
+                    blocks[0].Author != "System")
+                {
+                    errorMessage = "Invalid genesis block.";
+                    return false;
+                }
+
+                var previousChain = Chain;
+                int previousDifficulty = _difficulty;
+
+                try
+                {
+                    if (!IsCandidateChainValid(blocks, out int calculatedDifficulty))
+                    {
+                        errorMessage = "Blockchain failed full validation.";
+                        return false;
+                    }
+
+                    if (difficulty != calculatedDifficulty)
+                    {
+                        errorMessage = "Stored mining difficulty does not match blockchain state.";
+                        return false;
+                    }
+
+                    Chain = new List<Block>(blocks);
+                    _difficulty = calculatedDifficulty;
+
+                    errorMessage = string.Empty;
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    Chain = previousChain;
+                    _difficulty = previousDifficulty;
+
+                    errorMessage = $"Blockchain restoration failed: {ex.Message}";
+                    return false;
+                }
+            }
         }
 
 

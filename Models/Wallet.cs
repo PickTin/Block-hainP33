@@ -47,5 +47,11 @@ namespace BlockChainP33
 
             return ecdsa.SignData(data, HashAlgorithmName.SHA256);
         }
+
+        // Exports a copy of the private key for local storage
+        internal byte[] ExportPrivateKey()
+        {
+            return (byte[])_privateKey.Clone();
+        }
     }
 }

@@ -106,6 +106,7 @@ namespace BlockChainP33
                                 PrevHash = block.PrevHash,
                                 Transactions = new List<Transaction>(block.Transactions),
                                 Difficulty = block.Difficulty,
+                                MerkleRoot = block.MerkleRoot,
                                 Nonce = nonce
                             };
 
