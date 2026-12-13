@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Text;
+using System.Numerics;
 
 namespace BlockChainP33
 {
@@ -483,6 +484,47 @@ namespace BlockChainP33
             }
         }
 
+        public bool TryReplaceChain(List<Block> newChain)
+        {
+            return TryReplaceChain(newChain, null);
+        }
+
+        public bool TryReplaceChain(List<Block> newChain, Mempool? mempool)
+        {
+            if (newChain == null || newChain.Count <= Chain.Count)
+                return false;
+
+            var myChainWork = GetChainWork(Chain);
+            var newChainWork = GetChainWork(newChain);
+
+            if (newChainWork <= myChainWork)
+                return false;
+
+            var transactions = newChain.SelectMany(b => b.Transactions)
+                .Where(t => !t.IsCoinbase)
+                .ToList();
+
+            if (mempool != null)
+            {
+                transactions = mempool.Pending
+                    .Concat(transactions)
+                    .DistinctBy(t => t.Id)
+                    .ToList();
+            }
+
+            Chain = new List<Block>(newChain);
+
+            if (mempool != null)
+            {
+                mempool.RemoveTransactions(mempool.Pending.ToList());
+                foreach (var item in transactions)
+                {
+                    mempool.AddTransaction(item, Chain);
+                }
+            }
+
+            return true;
+        }
         // Детальна перевірка потрібна для визначення першого пошкодженого блоку.
         // IsChainValid() залишається як сумісний bool-метод.
         public (bool IsValid, int? InvalidBlockIndex, string ErrorMessage)
@@ -857,5 +899,18 @@ namespace BlockChainP33
 
             return totalCoins;
         }
+        public BigInteger GetChainWork(List<Block> chain)
+        {
+            BigInteger totalWork = 0;
+
+            foreach (var block in chain)
+            {                
+                totalWork += BigInteger.Pow(16, block.Difficulty);
+            }
+
+            return totalWork;
+        }
+
+
     }
 }

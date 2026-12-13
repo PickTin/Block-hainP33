@@ -7,10 +7,14 @@ namespace BlockChainP33
 {
     public class Mempool
     {
-        // Колекція транзакцій, які ще не були включені до блокчейну.
+        private const int TransactionLifetimeSeconds = 60;
+
         private readonly List<Transaction> _transactions = new List<Transaction>();
 
-        // Сервіс для створення та перевірки транзакцій.
+        // Stores the time when each transaction entered the mempool.
+        private readonly Dictionary<string, DateTime> _addedAt =
+            new Dictionary<string, DateTime>();
+
         private readonly TransactionService _transactionService;
 
         public Mempool(TransactionService transactionService)
@@ -19,23 +23,67 @@ namespace BlockChainP33
                 ?? throw new ArgumentNullException(nameof(transactionService));
         }
 
-        // Кількість транзакцій, які очікують на майнінг.
         public int Count => _transactions.Count;
 
-        // Отримання списку транзакцій без можливості змінювати його напряму.
         public IReadOnlyList<Transaction> Pending => _transactions.AsReadOnly();
 
-        // Додавання транзакції після перевірки її даних та цифрового підпису.
-        public (bool isValid, string errorMessage) AddTransaction(Transaction transaction)
+        // Total number of expired transactions removed.
+        public int TotalExpiredRemoved { get; private set; }
+
+        // Removes transactions that have been waiting for more than 60 seconds.
+        public int RemoveExpiredTransactions()
         {
+            DateTime now = DateTime.UtcNow;
+
+            var expiredTransactions = _transactions
+                .Where(transaction =>
+                    _addedAt.ContainsKey(transaction.Id) &&
+                    (now - _addedAt[transaction.Id]).TotalSeconds >= TransactionLifetimeSeconds)
+                .ToList();
+
+            foreach (var transaction in expiredTransactions)
+            {
+                _transactions.Remove(transaction);
+                _addedAt.Remove(transaction.Id);
+            }
+
+            TotalExpiredRemoved += expiredTransactions.Count;
+
+            if (expiredTransactions.Count > 0)
+            {
+                Console.WriteLine(
+                    $"Expired transactions removed: {expiredTransactions.Count}");
+            }
+
+            return expiredTransactions.Count;
+        }
+
+        // Returns how long a transaction has been waiting.
+        public TimeSpan GetWaitingTime(Transaction transaction)
+        {
+            if (transaction == null || !_addedAt.TryGetValue(
+                transaction.Id, out DateTime addedAt))
+            {
+                return TimeSpan.Zero;
+            }
+
+            return DateTime.UtcNow - addedAt;
+        }
+
+        public (bool isValid, string errorMessage) AddTransaction(
+            Transaction transaction)
+        {
+            RemoveExpiredTransactions();
+
             return AddTransactionInternal(transaction);
         }
 
-        // Додавання транзакції з додатковою перевіркою балансу відправника.
         public (bool isValid, string errorMessage) AddTransaction(
             Transaction transaction,
             List<Block> chain)
         {
+            RemoveExpiredTransactions();
+
             var basicValidation = ValidateBeforeAdding(transaction);
 
             if (!basicValidation.isValid)
@@ -47,12 +95,11 @@ namespace BlockChainP33
             if (!balanceValidation.isValid)
                 return balanceValidation;
 
-            _transactions.Add(transaction);
+            AddTransactionToPool(transaction);
 
             return (true, string.Empty);
         }
 
-        // Виконання базової перевірки та додавання транзакції.
         private (bool isValid, string errorMessage) AddTransactionInternal(
             Transaction transaction)
         {
@@ -61,50 +108,49 @@ namespace BlockChainP33
             if (!validation.isValid)
                 return validation;
 
-            _transactions.Add(transaction);
+            AddTransactionToPool(transaction);
 
             return (true, string.Empty);
         }
 
-        // Перевірка транзакції перед додаванням до мемпулу.
+        private void AddTransactionToPool(Transaction transaction)
+        {
+            _transactions.Add(transaction);
+            _addedAt[transaction.Id] = DateTime.UtcNow;
+        }
+
         private (bool isValid, string errorMessage) ValidateBeforeAdding(
             Transaction transaction)
         {
             if (transaction == null)
                 return (false, "Transaction cannot be null.");
 
-            // Coinbase створюється майнером під час формування нового блоку.
             if (transaction.IsCoinbase)
                 return (false, "Coinbase transactions can only be created when a block is mined.");
 
-            // Перевірка наявності такої транзакції в мемпулі.
             if (_transactions.Any(t => t.Id == transaction.Id))
                 return (false, "This transaction is already in the mempool.");
 
             return _transactionService.ValidateTransaction(transaction);
         }
 
-        // Справедливий вибір транзакцій для наступного блоку.
-        
-        // Справедливий вибір транзакцій для наступного блоку
-        // з урахуванням розміру комісії.
+        // Selects transactions fairly, considering their fees.
         public List<Transaction> SelectTransactionsFairly(int max)
         {
-            var selectedTransactions = new List<Transaction>();
+            RemoveExpiredTransactions();
 
+            var selectedTransactions = new List<Transaction>();
             var selectedSenders = new HashSet<string>();
             var selectedIds = new HashSet<string>();
 
             if (max <= 0)
                 return selectedTransactions;
 
-            // Сортуємо транзакції за комісією від більшої до меншої.
             var sortedTransactions = _transactions
                 .OrderByDescending(transaction => transaction.Fee)
                 .ToList();
 
-            // Перший прохід: вибираємо по одній транзакції
-            // від кожного відправника з пріоритетом більшої комісії.
+            // First pass: select one transaction per sender.
             foreach (var transaction in sortedTransactions)
             {
                 if (selectedTransactions.Count >= max)
@@ -118,8 +164,7 @@ namespace BlockChainP33
                 selectedIds.Add(transaction.Id);
             }
 
-            // Другий прохід: заповнюємо вільні місця
-            // рештою транзакцій за розміром комісії.
+            // Second pass: fill remaining positions by fee.
             foreach (var transaction in sortedTransactions)
             {
                 if (selectedTransactions.Count >= max)
@@ -135,18 +180,17 @@ namespace BlockChainP33
             return selectedTransactions;
         }
 
-
-        // Старий метод залишено для сумісності з попереднім кодом.
-        // Для майнінгу тепер використовується SelectTransactionsFairly().
         public List<Transaction> PeekTransactions(int max)
         {
+            RemoveExpiredTransactions();
+
             if (max <= 0)
                 return new List<Transaction>();
 
             return _transactions.Take(max).ToList();
         }
 
-        // Видалення лише тих транзакцій, які були включені до блоку.
+        // Removes only transactions included in a mined block.
         public void RemoveTransactions(List<Transaction> transactions)
         {
             if (transactions == null || transactions.Count == 0)
@@ -156,6 +200,11 @@ namespace BlockChainP33
                 transactions.Select(t => t.Id));
 
             _transactions.RemoveAll(t => idsToRemove.Contains(t.Id));
+
+            foreach (string id in idsToRemove)
+            {
+                _addedAt.Remove(id);
+            }
         }
     }
 }

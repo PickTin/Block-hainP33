@@ -34,7 +34,11 @@ namespace BlockChainP33
             var walletService = new WalletService();
             var balanceService = new BalanceService();
 
-            var p2pService = new P2pService(blockChainService4, port);
+            var p2pService = new P2pService(
+                blockChainService4,
+                port,
+                mempool
+            );
 
             p2pService.AddPeer(peerIp, otherPort);
 
@@ -103,6 +107,7 @@ namespace BlockChainP33
                                 break;
                             }
 
+                            mempool.RemoveExpiredTransactions();
                             blockChainService4.AddBlock(
                                 mempool,
                                 miner.Name,
@@ -124,6 +129,7 @@ namespace BlockChainP33
                             Console.WriteLine($"Mining or P2P error: {ex.Message}");
                         }
                         break;
+                    
                     case "2":
                         try
                         {
@@ -143,12 +149,29 @@ namespace BlockChainP33
                             if (!addResult.isValid)
                             {
                                 Console.WriteLine(
-                                    $"Transaction was rejected: {addResult.errorMessage}");
+                                    $"Transaction was rejected: {addResult.errorMessage}"
+                                );
                                 break;
                             }
 
                             Console.WriteLine(
-                                $"Transaction added to mempool. Amount: {transaction.Amount}, Fee: {transaction.Fee}, Pending transactions: {mempool.Count}");
+                                $"Transaction added to local mempool. TxId: {transaction.Id}"
+                            );
+
+                            try
+                            {
+                                await p2pService.BroadcastTransactionAsync(transaction);
+
+                                Console.WriteLine(
+                                    $"Transaction broadcast completed. TxId: {transaction.Id}"
+                                );
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.WriteLine(
+                                    $"Transaction added locally, but P2P sending failed: {ex.Message}"
+                                );
+                            }
                         }
                         catch (ArgumentException ex)
                         {
@@ -156,13 +179,34 @@ namespace BlockChainP33
                         }
                         break;
 
+
                     case "3":
                         displayService.DisplayChain(blockChainService4);
                         break;
 
+                    
                     case "4":
-                        displayService.DisplayTransactions(mempool.Pending.ToList());
+                        mempool.RemoveExpiredTransactions();
+
+                        Console.WriteLine("\n========== MEMPOOL ==========");
+
+                        foreach (var transaction in mempool.Pending)
+                        {
+                            TimeSpan waitingTime = mempool.GetWaitingTime(transaction);
+
+                            Console.WriteLine(
+                                $"From: {transaction.From}, " +
+                                $"To: {transaction.To}, " +
+                                $"Amount: {transaction.Amount}, " +
+                                $"Waiting: {waitingTime.TotalSeconds:F1} seconds"
+                            );
+                        }
+
+                        Console.WriteLine($"Pending transactions: {mempool.Count}");
+                        Console.WriteLine($"Total expired removed: {mempool.TotalExpiredRemoved}");
+                        Console.WriteLine("=============================");
                         break;
+
 
                     case "5":
                         var validation = blockChainService4.ValidateChainDetailed();
@@ -182,7 +226,8 @@ namespace BlockChainP33
                         try
                         {
                             for (int i = 0; i < 20; i++)
-                            {
+                            {   
+                                mempool.RemoveExpiredTransactions();
                                 blockChainService4.AddBlock(
                                     mempool,
                                     "Bob",
@@ -494,7 +539,7 @@ namespace BlockChainP33
                             charliewallet
                         );
                         break;
-
+                            
                     case "19":
                         Console.WriteLine("\n========== CREATE CUSTOM TRANSACTION ==========");
 
@@ -590,11 +635,27 @@ namespace BlockChainP33
                             Console.WriteLine($"Fee: {fee}");
                             Console.WriteLine($"Total cost: {amount + fee}");
                             Console.WriteLine($"Pending transactions: {mempool.Count}");
+
+                            try
+                            {
+                                await p2pService.BroadcastTransactionAsync(customTransaction);
+
+                                Console.WriteLine(
+                                    $"Transaction broadcast completed. TxId: {customTransaction.Id}"
+                                );
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.WriteLine(
+                                    $"Transaction added locally, but P2P sending failed: {ex.Message}"
+                                );
+                            }
                         }
                         catch (ArgumentException ex)
                         {
                             Console.WriteLine($"Transaction error: {ex.Message}");
                         }
+
                         break;
 
                     case "20":

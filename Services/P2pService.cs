@@ -14,6 +14,7 @@ namespace BlockChainP33.Services
     public class P2pService
     {
         private readonly BlockChain _blockChain;
+        private readonly Mempool _mempool;
         private readonly TcpListener _listener;
         private readonly JsonSerializerOptions _jsonOptions;
 
@@ -24,10 +25,13 @@ namespace BlockChainP33.Services
 
         private volatile bool _isListening;
 
-        public P2pService(BlockChain blockChain, int port)
+        public P2pService(BlockChain blockChain, int port, Mempool mempool)
         {
             _blockChain = blockChain ??
                 throw new ArgumentNullException(nameof(blockChain));
+
+            _mempool = mempool ??
+                throw new ArgumentNullException(nameof(mempool));
 
             _listener = new TcpListener(IPAddress.Any, port);
 
@@ -77,10 +81,10 @@ namespace BlockChainP33.Services
         }
 
         public async Task SendMessageAsync<T>(
-        string type,
-        T data,
-        string ipAddress,
-        int port)
+            string type,
+            T data,
+            string ipAddress,
+            int port)
         {
             var message = new NetworkMessage
             {
@@ -125,6 +129,11 @@ namespace BlockChainP33.Services
             int port)
         {
             return SendMessageAsync("Block", block, ipAddress, port);
+        }
+
+        public Task BroadcastTransactionAsync(Transaction transaction)
+        {
+            return SendBroadcastAsync("Transaction", transaction);
         }
 
         private async Task ListenAsync()
@@ -198,11 +207,58 @@ namespace BlockChainP33.Services
                     HandleBlock(networkMessage.Data);
                     break;
 
+                case "Transaction":
+                    HandleTransaction(networkMessage.Data);
+                    break;
+
                 default:
                     Console.WriteLine(
                         $"Unknown message type: {networkMessage.Type}"
                     );
                     break;
+            }
+        }
+
+        private void HandleTransaction(JsonElement jsonElement)
+        {
+            Transaction transaction;
+
+            try
+            {
+                transaction = jsonElement.Deserialize<Transaction>(
+                    _jsonOptions
+                );
+            }
+            catch (JsonException ex)
+            {
+                Console.WriteLine(
+                    $"P2P: transaction deserialization failed: {ex.Message}"
+                );
+                return;
+            }
+
+            if (transaction == null)
+            {
+                Console.WriteLine("P2P: received transaction is empty.");
+                return;
+            }
+
+            var result = _mempool.AddTransaction(
+                transaction,
+                _blockChain.Chain
+            );
+
+            if (result.isValid)
+            {
+                Console.WriteLine(
+                    $"P2P: transaction received and accepted. TxId: {transaction.Id}"
+                );
+            }
+            else
+            {
+                Console.WriteLine(
+                    $"P2P: transaction rejected. TxId: {transaction.Id}. Reason: {result.errorMessage}"
+                );
             }
         }
 
