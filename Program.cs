@@ -88,7 +88,8 @@ namespace BlockChainP33
             ) ?? alicewallet;
 
             activeWalletAddress = activeWallet.Address;
-
+            var concertOrders = new List<ConcertOrder>();
+            int nextTicketNumber = 1;
             Console.WriteLine("Wallets restored:");
             Console.WriteLine($"Alice: {alicewallet.Address}");
             Console.WriteLine($"Bob: {bobwallet.Address}");
@@ -179,7 +180,10 @@ namespace BlockChainP33
                 Console.WriteLine("23. List Wallets / Select Active Wallet");
                 Console.WriteLine("24. Transfer from Active Wallet");
                 Console.WriteLine("25. Blockchain Explorer / Merkle Proof");
-
+                Console.WriteLine("26. Create Two Concert Orders");
+                Console.WriteLine("27. Submit Second Concert Payment");
+                Console.WriteLine("28. Check Concert Orders");
+                Console.WriteLine("29. Display Merkle Tree and Proof Length");
                 var enter = Console.ReadLine();
 
                 switch (enter)
@@ -1011,6 +1015,329 @@ namespace BlockChainP33
                         }
 
                         break;
+
+                        case "26":
+                        {
+                            if (concertOrders.Count > 0)
+                            {
+                                Console.WriteLine("Concert orders have already been created.");
+                                break;
+                            }
+
+                            Console.WriteLine("\n========== CONCERT TICKET ORDERS ==========");
+
+                            Console.Write("Enter ticket office wallet address: ");
+                            string ticketOfficeAddress =
+                                (Console.ReadLine() ?? string.Empty).Trim();
+
+                            if (!WalletService.IsValidAddress(ticketOfficeAddress))
+                            {
+                                Console.WriteLine("Invalid ticket office address.");
+                                break;
+                            }
+
+                            Console.Write("Enter ticket price: ");
+
+                            if (!decimal.TryParse(Console.ReadLine(), out decimal ticketPrice)
+                                || ticketPrice <= 0)
+                            {
+                                Console.WriteLine("Invalid ticket price.");
+                                break;
+                            }
+
+                            Console.Write("Enter transaction fee: ");
+
+                            if (!decimal.TryParse(Console.ReadLine(), out decimal ticketFee)
+                                || ticketFee < 0)
+                            {
+                                Console.WriteLine("Invalid transaction fee.");
+                                break;
+                            }
+
+                            var createdOrders = new List<ConcertOrder>();
+
+                            bool creationFailed = false;
+
+                            for (int i = 1; i <= 2; i++)
+                            {
+                                Console.WriteLine($"\nSelect payer for order #{i}:");
+
+                                for (int j = 0; j < wallets.Count; j++)
+                                {
+                                    Console.WriteLine($"{j + 1}. {wallets[j].Name}");
+                                }
+
+                                if (!int.TryParse(Console.ReadLine(), out int payerIndex)
+                                    || payerIndex < 1
+                                    || payerIndex > wallets.Count)
+                                {
+                                    Console.WriteLine("Invalid wallet number.");
+                                    creationFailed = true;
+                                    break;
+                                }
+
+                                Wallet payer = wallets[payerIndex - 1];
+
+                                if (payer.Address == ticketOfficeAddress)
+                                {
+                                    Console.WriteLine("Payer and ticket office must be different.");
+                                    creationFailed = true;
+                                    break;
+                                }
+
+                                try
+                                {
+                                    Transaction payment = transactionService.CreateTransaction(
+                                        payer.Address,
+                                        ticketOfficeAddress,
+                                        ticketPrice,
+                                        ticketFee,
+                                        payer
+                                    );
+
+                                    createdOrders.Add(new ConcertOrder
+                                    {
+                                        OrderNumber = i,
+                                        Price = ticketPrice,
+                                        PaymentTransaction = payment,
+                                        SubmittedToMempool = false,
+                                        TicketNumber = null
+                                    });
+                                }
+                                catch (Exception ex)
+                                {
+                                    Console.WriteLine($"Order creation failed: {ex.Message}");
+                                    creationFailed = true;
+                                    break;
+                                }
+                            }
+
+                            if (creationFailed || createdOrders.Count != 2)
+                            {
+                                Console.WriteLine("Orders were not created.");
+                                break;
+                            }
+
+                            var firstPaymentResult = mempool.AddTransaction(
+                                createdOrders[0].PaymentTransaction,
+                                blockChainService4.Chain
+                            );
+
+                            if (!firstPaymentResult.isValid)
+                            {
+                                Console.WriteLine(
+                                    $"First payment rejected: {firstPaymentResult.errorMessage}"
+                                );
+                                break;
+                            }
+
+                            createdOrders[0].SubmittedToMempool = true;
+
+                            concertOrders.AddRange(createdOrders);
+
+                            try
+                            {
+                                await p2pService.BroadcastTransactionAsync(
+                                    createdOrders[0].PaymentTransaction
+                                );
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.WriteLine($"P2P broadcast failed: {ex.Message}");
+                            }
+
+                            Console.WriteLine("\nTwo orders created successfully.");
+
+                            foreach (var order in concertOrders)
+                            {
+                                Console.WriteLine($"\nOrder #{order.OrderNumber}");
+                                Console.WriteLine($"Price: {order.Price}");
+                                Console.WriteLine(
+                                    $"Payment ID: {order.PaymentTransaction.Id}"
+                                );
+
+                                Console.WriteLine(order.SubmittedToMempool
+                                    ? "Payment added to Mempool."
+                                    : "Payment prepared, not yet submitted.");
+                            }
+
+                            Console.WriteLine(
+                                "\nMine a block to confirm the first payment."
+                            );
+
+                        break;
+
+                            
+                        }
+                        case "27":
+                            {
+                            if (concertOrders.Count != 2)
+                            {
+                                Console.WriteLine("Create concert orders first.");
+                                break;
+                            }
+
+                            var secondOrder = concertOrders[1];
+
+                            if (secondOrder.SubmittedToMempool)
+                            {
+                                Console.WriteLine("Second payment is already in Mempool.");
+                                break;
+                            }
+
+                            var result = mempool.AddTransaction(
+                                secondOrder.PaymentTransaction,
+                                blockChainService4.Chain
+                            );
+
+                            if (!result.isValid)
+                            {
+                                Console.WriteLine(
+                                    $"Second payment rejected: {result.errorMessage}"
+                                );
+                                break;
+                            }
+
+                            secondOrder.SubmittedToMempool = true;
+
+                            Console.WriteLine("Second payment added to Mempool.");
+                            Console.WriteLine(
+                                $"Transaction ID: {secondOrder.PaymentTransaction.Id}"
+                            );
+
+                            try
+                            {
+                                await p2pService.BroadcastTransactionAsync(
+                                    secondOrder.PaymentTransaction
+                                );
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.WriteLine($"P2P broadcast failed: {ex.Message}");
+                            }
+
+                            break;
+                        }
+                        case "28":
+                        {
+                            if (concertOrders.Count == 0)
+                            {
+                                Console.WriteLine("No concert orders found.");
+                                break;
+                            }
+
+                            Console.WriteLine("\n========== CONCERT ORDER STATUS ==========");
+
+                            foreach (var order in concertOrders)
+                            {
+                                string txId = order.PaymentTransaction.Id;
+
+                                bool isConfirmed =
+                                    blockChainService4.VerifyTransactionInChain(txId);
+
+                                bool isPending = mempool.Pending.Any(
+                                    tx => tx.Id == txId
+                                );
+
+                                Console.WriteLine($"\nOrder #{order.OrderNumber}");
+                                Console.WriteLine($"Price: {order.Price}");
+                                Console.WriteLine($"Payment ID: {txId}");
+
+                                if (isConfirmed)
+                                {
+                                    if (string.IsNullOrEmpty(order.TicketNumber))
+                                    {
+                                        order.TicketNumber =
+                                            $"TICKET-{nextTicketNumber:D4}";
+
+                                        nextTicketNumber++;
+                                    }
+
+                                    Console.WriteLine("Status: Оплачено");
+                                    Console.WriteLine($"Ticket number: {order.TicketNumber}");
+                                }
+                                else if (isPending)
+                                {
+                                    Console.WriteLine("Status: Очікує підтвердження");
+                                    Console.WriteLine("Ticket number: Not issued");
+                                }
+                                else
+                                {
+                                    Console.WriteLine("Status: Платіж ще не знайдено");
+                                    Console.WriteLine("Ticket number: Not issued");
+                                }
+                            }
+
+                            Console.WriteLine("\n==========================================");
+
+                            break;
+                        }
+                        case "29":
+                        {
+                            Console.Write("Enter block index: ");
+
+                            if (!int.TryParse(Console.ReadLine(), out int selectedBlockIndex))
+                            {
+                                Console.WriteLine("Invalid block index.");
+                                break;
+                            }
+
+                            var selectedBlock =
+                                blockChainService4.GetBlockByIndex(selectedBlockIndex);
+
+                            if (selectedBlock == null)
+                            {
+                                Console.WriteLine("Block not found.");
+                                break;
+                            }
+
+                            var merkleService = new MerkleService();
+
+                            var treeLevels = merkleService.GetTreeLevels(
+                                selectedBlock.Transactions
+                            );
+
+                            Console.WriteLine($"\nMERKLE TREE - BLOCK #{selectedBlock.Index}");
+
+                            for (int levelIndex = 0;
+                                levelIndex < treeLevels.Count;
+                                levelIndex++)
+                            {
+                                Console.WriteLine($"\nLevel {levelIndex}:");
+
+                                foreach (var hash in treeLevels[levelIndex])
+                                {
+                                    Console.WriteLine(hash);
+                                }
+                            }
+
+                            Console.WriteLine("\nTRANSACTION PROOFS:");
+
+                            for (int i = 0; i < selectedBlock.Transactions.Count; i++)
+                            {
+                                var transaction = selectedBlock.Transactions[i];
+
+                                var proof = merkleService.GenerateProof(
+                                    selectedBlock.Transactions,
+                                    i
+                                );
+
+                                bool verified = merkleService.VerifyProof(
+                                    transaction,
+                                    proof,
+                                    selectedBlock.MerkleRoot
+                                );
+
+                                Console.WriteLine($"\nTransaction ID: {transaction.Id}");
+                                Console.WriteLine($"Proof length: {proof.Count}");
+                                Console.WriteLine($"Verification: {(verified ? "VALID" : "INVALID")}");
+                            }
+
+                            Console.WriteLine($"\nMerkle Root: {selectedBlock.MerkleRoot}");
+
+                            break;
+                        }
+
                 }
 
                 SaveNodeState();
@@ -1145,5 +1472,17 @@ namespace BlockChainP33
             Console.WriteLine($"Valid: {result.isValid}");
             Console.WriteLine($"Message: {result.errorMessage}");
         }
+
+
+
+        class ConcertOrder
+        {
+            public int OrderNumber { get; set; }
+            public decimal Price { get; set; }
+            public Transaction PaymentTransaction { get; set; }
+            public bool SubmittedToMempool { get; set; }
+            public string TicketNumber { get; set; }
+        }
+
     }
 }

@@ -14,7 +14,7 @@ namespace BlockChainP33
 
         // Максимальна кількість звичайних транзакцій в одному блоці.
         // Винагорода майнеру додається окремо.
-        private const int MaxTransactionsPerBlock = 5;
+        private const int MaxTransactionsPerBlock = 4;
         private readonly decimal _targetBlockTime = 1;
         private readonly int _adjustEveryNBlocks = 1;
 
@@ -222,6 +222,7 @@ namespace BlockChainP33
         }
 
         // Mines a block from the mempool and returns it for P2P broadcasting.
+        // Mines a block from the mempool and returns it for P2P broadcasting.
         public Block MineBlock(Mempool mempool, string author, string minerAddress)
         {
             if (mempool == null)
@@ -229,7 +230,10 @@ namespace BlockChainP33
 
             lock (_chainLock)
             {
-                var pending = mempool.SelectTransactionsFairly(MaxTransactionsPerBlock);
+                var pending = mempool.SelectTransactionsFairly(
+                    Math.Max(0, MaxTransactionsPerBlock - 1)
+                );
+
                 var newBlock = CreateNewBlock(
                     pending, author, minerAddress, new List<Transaction>());
 
@@ -300,9 +304,12 @@ namespace BlockChainP33
 
         // Синхронне додавання блоку з використанням мемпулу.
         // Транзакції видаляються лише після успішного майнінгу.
+       // Синхронне додавання блоку з використанням мемпулу.
         public void AddBlock(Mempool mempool, string author, string minerAddress)
         {
-            var pending = mempool.SelectTransactionsFairly(MaxTransactionsPerBlock);
+            var pending = mempool.SelectTransactionsFairly(
+                Math.Max(0, MaxTransactionsPerBlock - 1)
+            );
 
             AddBlock(pending, author, minerAddress, new List<Transaction>());
 
@@ -311,12 +318,15 @@ namespace BlockChainP33
 
         // Асинхронне додавання блоку з використанням мемпулу.
         // Використовується однопотоковий майнінг.
+        // Асинхронне додавання блоку з використанням мемпулу.
         public async Task AddBlockAsync(
             Mempool mempool,
             string author,
             string minerAddress)
         {
-            var pending = mempool.SelectTransactionsFairly(MaxTransactionsPerBlock);
+            var pending = mempool.SelectTransactionsFairly(
+                Math.Max(0, MaxTransactionsPerBlock - 1)
+            );
 
             await AddBlockAsync(
                 pending, author, minerAddress, new List<Transaction>());
@@ -326,12 +336,15 @@ namespace BlockChainP33
 
         // Асинхронне додавання блоку з використанням мемпулу.
         // Використовується багатопотоковий майнінг.
+       // Асинхронне додавання блоку з використанням мемпулу.
         public async Task AddBlockParallelAsync(
             Mempool mempool,
             string author,
             string minerAddress)
         {
-            var pending = mempool.SelectTransactionsFairly(MaxTransactionsPerBlock);
+            var pending = mempool.SelectTransactionsFairly(
+                Math.Max(0, MaxTransactionsPerBlock - 1)
+            );
 
             await AddBlockParallelAsync(
                 pending, author, minerAddress, new List<Transaction>());
@@ -408,7 +421,8 @@ namespace BlockChainP33
 
             var regularTransactions = block.Transactions.Skip(1).ToList();
 
-            if (regularTransactions.Count > MaxTransactionsPerBlock)
+            if (regularTransactions.Count >
+                Math.Max(0, MaxTransactionsPerBlock - 1))
                 return (false, "Block contains more regular transactions than allowed.");
 
             var acceptedTransactions = new List<Transaction>();
@@ -1080,6 +1094,39 @@ namespace BlockChainP33
                 }
             }
         }
+                public bool VerifyTransactionInChain(string txId)
+                {
+                    if (string.IsNullOrWhiteSpace(txId))
+                        return false;
+
+                    foreach (var block in Chain)
+                    {
+                        if (block.Transactions == null)
+                            continue;
+
+                        int transactionIndex = block.Transactions.FindIndex(
+                            tx => tx != null && tx.Id == txId
+                        );
+
+                        if (transactionIndex == -1)
+                            continue;
+
+                        var transaction = block.Transactions[transactionIndex];
+
+                        var proof = _merkleService.GenerateProof(
+                            block.Transactions,
+                            transactionIndex
+                        );
+
+                        return _merkleService.VerifyProof(
+                            transaction,
+                            proof,
+                            block.MerkleRoot
+                        );
+                    }
+
+                    return false;
+                }
 
 
     }

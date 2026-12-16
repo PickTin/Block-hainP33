@@ -718,7 +718,7 @@ namespace BlockChainP33.Services
                                 Transaction = block.Transactions[position],
                                 BlockIndex = block.Index,
                                 BlockHash = block.Hash,
-                                Proof = _merkleService.CreateProof(block.Transactions, position)
+                                Proof = _merkleService.GenerateProof(block.Transactions, position)
                             };
                     }
                 }
@@ -755,7 +755,10 @@ namespace BlockChainP33.Services
                 if (!_blockChain.IsConsensusValid())
                     return new TransactionLookupResult(data, "The local chain failed consensus validation.", source);
 
-                if (!_merkleService.VerifyProof(transaction, data.Proof, block.MerkleRoot, block.Transactions.Count))
+                if (!_merkleService.VerifyProof(
+                transaction,
+                data.Proof,
+                block.MerkleRoot))
                     return new TransactionLookupResult(data, "The proof does not match the local Merkle Root.", source);
 
                 int confirmations = _blockChain.Chain[^1].Index - block.Index + 1;
